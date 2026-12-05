@@ -895,7 +895,7 @@ class GoCQHttp(BaseClient):
         for i in range(len(self.extra_group_list)):
             does_exist = False
             for _j in range(len(res)):
-                if str(self.extra_group_list[i]["group_id"]) == str(res[i]["group_id"]):
+                if str(self.extra_group_list[i]["group_id"]) == str(res[_j]["group_id"]):
                     does_exist = True
                     break
             if does_exist:
@@ -1158,7 +1158,8 @@ class GoCQHttp(BaseClient):
             self.logger.error(f"Get external group({group_id}) info failed.")
             return None
         else:
-            self.extra_group_list.append(external_group)
+            if external_group and not any(g["group_id"] == external_group["group_id"] for g in self.extra_group_list):
+                self.extra_group_list.append(external_group)
             return external_group
 
     async def coolq_send_message(self, msg_type, uid, message):
