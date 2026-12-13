@@ -282,7 +282,28 @@ class QQMsgProcessor:
         efb_msg.text = data["data"]
         return [efb_msg]
 
-    def qq_json_wrapper(self, data, _: Chat = None):
+    async def _group_album_messages(self, meta):
+        title = meta["title"]
+        if meta.get("desc"):
+            title += "\n" + meta["desc"]
+        preview = meta.get("preview", "")
+        link = meta.get("jumpUrl", "")
+        caption = f"【群相册】\n\n{title}"
+
+        # Card fields are supplied by the sender. Only fetch QQ-hosted previews.
+        url = urlparse(preview)
+        if url.scheme in ("http", "https") and url.netloc.lower().endswith((".qq.com", ".qpic.cn")):
+            image = (await self.qq_image_wrapper({"url": preview}))[0]
+            if image.file:
+                if image.mime.startswith("image/"):
+                    image.text = "\n\n".join(filter(None, (caption, link)))
+                    return [image]
+                image.file.close()
+
+        urls = "\n".join(filter(None, (preview, link)))
+        return [Message(type=MsgType.Text, text="\n\n".join(filter(None, (caption, urls))))]
+
+    async def qq_json_wrapper(self, data, _: Chat = None):
         efb_msg = Message()
         efb_msg.type = MsgType.Text
         efb_msg.text = data["data"]
@@ -331,13 +352,7 @@ class QQMsgProcessor:
                 bizsrc = dict_data.get("bizsrc", "")
 
                 if bizsrc == "groupalbum.upload":
-                    # 群相册
-                    preview = meta_miniapp.get("preview", "")
-                    urls = [preview, meta_miniapp.get("jumpUrl", "")] if preview else [meta_miniapp.get("jumpUrl", "")]
-                    urls = [url for url in urls if url]  # Remove empty URLs
-                    efb_msg.text = "【群相册】\n\n{title}\n\n{urls}".format(
-                        title=meta_miniapp["title"], urls="\n".join(urls)
-                    )
+                    return await self._group_album_messages(meta_miniapp)
                 elif bizsrc == "qzone.shuoshuosharepicture":
                     # QQ空间说说分享
                     preview = meta_miniapp.get("preview", "")
@@ -401,14 +416,7 @@ class QQMsgProcessor:
                 meta_news = dict_data["meta"]["news"]
 
                 if bizsrc == "groupalbum.interact":
-                    # 群相册交互
-                    preview = meta_news.get("preview", "")
-                    jumpUrl = meta_news.get("jumpUrl", "")
-                    urls = [preview, jumpUrl] if preview else [jumpUrl]
-                    urls = [url for url in urls if url]  # Remove empty URLs
-                    efb_msg.text = "【群相册】\n\n{title}\n{desc}\n\n{urls}".format(
-                        title=meta_news["title"], desc=meta_news["desc"], urls="\n".join(urls)
-                    )
+                    return await self._group_album_messages(meta_news)
                 else:
                     # 其他
                     tag = meta_news.get("tag", "链接")
