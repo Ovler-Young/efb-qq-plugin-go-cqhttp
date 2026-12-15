@@ -286,9 +286,10 @@ class QQMsgProcessor:
         title = meta["title"]
         if meta.get("desc"):
             title += "\n" + meta["desc"]
-        preview = meta.get("preview", "")
-        link = meta.get("jumpUrl", "")
-        caption = f"【群相册】\n\n{title}"
+        return await self._preview_card_messages("群相册", title, meta.get("preview", ""), meta.get("jumpUrl", ""))
+
+    async def _preview_card_messages(self, tag, title, preview, link):
+        caption = f"【{tag}】\n\n{title}"
 
         # Card fields are supplied by the sender. Only fetch QQ-hosted previews.
         url = urlparse(preview)
@@ -461,6 +462,13 @@ class QQMsgProcessor:
                         text=feed_text,
                         jump_url=meta_detail.get("jump_url", ""),
                     )
+                )
+
+            # QQ频道帖子分享
+            elif dict_data["app"] == "com.tencent.feed.lua":
+                meta_feed = dict_data["meta"]["feed"]
+                return await self._preview_card_messages(
+                    "频道帖子", meta_feed["title"], meta_feed.get("cover", ""), meta_feed.get("jumpUrl", "")
                 )
 
             elif dict_data["app"] == "com.tencent.eventshare.lua":
