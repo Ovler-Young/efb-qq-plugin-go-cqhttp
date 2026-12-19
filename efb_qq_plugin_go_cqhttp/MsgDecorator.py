@@ -53,6 +53,8 @@ class QQMsgProcessor:
 
         if efb_file is None:
             efb_msg.type = MsgType.Text
+            if data.get("file"):
+                efb_msg.filename = data["file"]
             url = data.get("url", "")
             if "gchatpic_new" in url:
                 efb_msg.text = "[Image download failed]"
