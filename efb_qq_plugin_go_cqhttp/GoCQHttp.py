@@ -285,15 +285,21 @@ class GoCQHttp(BaseClient):
                     self.logger.debug(f"Failed to process reply message with msg_data: {msg_data}")
                     main_text = ""
             elif msg_type == "forward":
-                forward_msgs = (await self.coolq_api_query("get_forward_msg", message_id=msg_data["id"]))["messages"]
-                logging.debug(f"Forwarded message: {forward_msgs}")
-                fmt_forward_msgs = await forward_msgs_wrapper(forward_msgs)
-                logging.debug(f"Formated forwarded message: {forward_msgs}")
-                header_msg = {"data": {"text": "合并转发消息开始\n- - - - - - - - - - - - - - -\n"}, "type": "text"}
-                footer_msg = {"data": {"text": "合并转发消息结束"}, "type": "text"}
-                fmt_forward_msgs.insert(0, header_msg)
-                fmt_forward_msgs.append(footer_msg)
-                main_text, messages, _ = await message_elements_wrapper(context, fmt_forward_msgs, chat)
+                try:
+                    forward_msgs = (await self.coolq_api_query("get_forward_msg", message_id=msg_data["id"]))[
+                        "messages"
+                    ]
+                    logging.debug(f"Forwarded message: {forward_msgs}")
+                    fmt_forward_msgs = await forward_msgs_wrapper(forward_msgs)
+                    logging.debug(f"Formated forwarded message: {forward_msgs}")
+                    header_msg = {"data": {"text": "合并转发消息开始\n- - - - - - - - - - - - - - -\n"}, "type": "text"}
+                    footer_msg = {"data": {"text": "合并转发消息结束"}, "type": "text"}
+                    fmt_forward_msgs.insert(0, header_msg)
+                    fmt_forward_msgs.append(footer_msg)
+                    main_text, messages, _ = await message_elements_wrapper(context, fmt_forward_msgs, chat)
+                except Exception as e:
+                    self.logger.warning(f"Failed to fetch forwarded message {msg_data.get('id')}: {e!r}")
+                    return "[合并转发消息无法获取]", [], []
                 return main_text, messages, []
             else:
                 messages.extend(await self.call_msg_decorator(msg_type, msg_data, chat))
