@@ -42,6 +42,22 @@ class FreshRkeyTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.read(), b"image")
         self.assertEqual(self.requested, [URL, URL.replace("OLD", "NEW")])
 
+    async def test_failing_fresh_rkey_retry_is_a_single_get_and_the_old_tree_is_unchanged(self):
+        (await Utils.async_get_file_with_limit(URL.replace("OLD", "NEW"), max_bytes=10)).close()
+        self.requested.clear()
+        with patch.object(Utils, "_fresh_rkey", ("REVOKED", Utils._fresh_rkey[1])):
+            self.assertIsNone(await Utils.cq_get_image(URL, max_bytes=10))
+        with_fresh = list(self.requested)
+
+        self.requested.clear()
+        with patch.object(Utils, "_fresh_rkey", None), patch.object(Utils, "_FRESH_RKEY_WAIT", 0):
+            self.assertIsNone(await Utils.cq_get_image(URL, max_bytes=10))
+
+        self.assertEqual(with_fresh[0], URL)
+        self.assertEqual(with_fresh[1], URL.replace("OLD", "REVOKED"))
+        self.assertEqual(sum("rkey=REVOKED" in r for r in with_fresh), 1)
+        self.assertEqual(with_fresh[2:], self.requested[1:])
+
     async def test_stale_remembered_rkey_is_not_used_and_failure_is_unchanged(self):
         (await Utils.async_get_file_with_limit(URL.replace("OLD", "NEW"), max_bytes=10)).close()
         Utils._fresh_rkey = ("NEW", Utils._fresh_rkey[1] - Utils._FRESH_RKEY_MAX_AGE - 1)

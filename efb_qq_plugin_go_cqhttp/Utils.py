@@ -692,7 +692,7 @@ async def async_get_file(url: str) -> IO:
 
 
 # The rkey of the newest appid=1407 URL that downloaded fine, with the time it did.
-# A URL whose own rkey has expired (400) is retried once with it.
+# A URL whose own rkey has expired (400) is retried once, with a single GET, using it.
 _FRESH_RKEY_MAX_AGE = 50 * 60
 _FRESH_RKEY_WAIT = 15.0
 _RKEY_PARAM = re.compile(r"(?<=[?&])rkey=([^&]*)")
@@ -713,16 +713,16 @@ def _remember_rkey(url: str) -> None:
         _fresh_rkey = (rkey, time.monotonic())
 
 
-async def _fresh_rkey_for(url: str, wait: bool) -> Optional[str]:
+async def _fresh_rkey_for(url: str) -> Optional[str]:
     """Return a remembered rkey that differs from the URL's own and is young enough to still work.
 
-    With nothing usable remembered (e.g. right after a restart), optionally wait a bounded time for a
-    good 1407 download to provide one.
+    With nothing usable remembered (e.g. right after a restart), wait a bounded time for a good 1407
+    download to provide one.
     """
     own = _rkey_of_1407_url(url)
     if own is None:
         return None
-    deadline = time.monotonic() + (_FRESH_RKEY_WAIT if wait else 0)
+    deadline = time.monotonic() + _FRESH_RKEY_WAIT
     while True:
         if _fresh_rkey and time.monotonic() - _fresh_rkey[1] < _FRESH_RKEY_MAX_AGE:
             return _fresh_rkey[0] if _fresh_rkey[0] != own else None
@@ -737,6 +737,7 @@ async def async_get_file_with_limit(
     errcount: int = 0,
     *,
     _normalize: bool = True,
+    _single: bool = False,
 ) -> IO:
     """
     Stream download a file with an optional byte ceiling.
@@ -745,7 +746,8 @@ async def async_get_file_with_limit(
     Retry strategy:
     HTTPS /download links with a supplied IP try that CDN node first, then the hostname.
     Other links try the normalized URL first, then the original. A 400 can trigger an
-    alternative appid attempt (1406 <-> 1407).
+    alternative appid attempt (1406 <-> 1407). A first-attempt 400 on a 1407 URL is also tried once
+    with a fresh rkey; that retry (`_single`) is one GET and does not retry on failure.
     """
     use_cdn_ip = bool(re.match(r"https://(?:\d+\.){3}\d+(?::\d+)?/download(?:\?|$)", url))
     retry_url = url
@@ -790,8 +792,11 @@ async def async_get_file_with_limit(
                 temp_file.seek(0)
         _remember_rkey(url)
     except httpx.HTTPStatusError as e:
+        if _single:
+            temp_file.close()
+            raise
         if e.response.status_code == 400:
-            fresh_rkey = await _fresh_rkey_for(url, wait=errcount == 0)
+            fresh_rkey = await _fresh_rkey_for(url) if errcount == 0 else None
             if fresh_rkey:
                 logger.warning(f"Retrying {url} with a fresh rkey.")
                 try:
@@ -801,6 +806,7 @@ async def async_get_file_with_limit(
                         max_bytes=max_bytes,
                         errcount=errcount + 1,
                         _normalize=False,
+                        _single=True,
                     )
                 except DownloadTooLargeError:
                     raise
@@ -847,6 +853,9 @@ async def async_get_file_with_limit(
             _normalize=_normalize and retry_url == url,
         )
     except Exception as e:
+        if _single:
+            temp_file.close()
+            raise
         logger.error(f"Unexpected error for {url}: {e}")
         temp_file.close()
         # Retry with incremented error count
