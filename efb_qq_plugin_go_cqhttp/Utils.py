@@ -2,6 +2,7 @@ import asyncio
 import logging
 import re
 import tempfile
+import time
 import urllib.parse
 from typing import IO, Optional, Union
 
@@ -690,6 +691,46 @@ async def async_get_file(url: str) -> IO:
     return temp_file
 
 
+# The rkey of the newest appid=1407 URL that downloaded fine, with the time it did.
+# A URL whose own rkey has expired (400) is retried once with it.
+_FRESH_RKEY_MAX_AGE = 50 * 60
+_FRESH_RKEY_WAIT = 15.0
+_RKEY_PARAM = re.compile(r"(?<=[?&])rkey=([^&]*)")
+_fresh_rkey: Optional[tuple[str, float]] = None
+
+
+def _rkey_of_1407_url(url: str) -> Optional[str]:
+    if urllib.parse.parse_qs(urllib.parse.urlparse(url).query).get("appid") != ["1407"]:
+        return None
+    match = _RKEY_PARAM.search(url)
+    return match.group(1) if match else None
+
+
+def _remember_rkey(url: str) -> None:
+    global _fresh_rkey
+    rkey = _rkey_of_1407_url(url)
+    if rkey and (_fresh_rkey is None or _fresh_rkey[0] != rkey):
+        _fresh_rkey = (rkey, time.monotonic())
+
+
+async def _fresh_rkey_for(url: str, wait: bool) -> Optional[str]:
+    """Return a remembered rkey that differs from the URL's own and is young enough to still work.
+
+    With nothing usable remembered (e.g. right after a restart), optionally wait a bounded time for a
+    good 1407 download to provide one.
+    """
+    own = _rkey_of_1407_url(url)
+    if own is None:
+        return None
+    deadline = time.monotonic() + (_FRESH_RKEY_WAIT if wait else 0)
+    while True:
+        if _fresh_rkey and time.monotonic() - _fresh_rkey[1] < _FRESH_RKEY_MAX_AGE:
+            return _fresh_rkey[0] if _fresh_rkey[0] != own else None
+        if time.monotonic() >= deadline:
+            return None
+        await asyncio.sleep(0.5)
+
+
 async def async_get_file_with_limit(
     url: str,
     max_bytes: Optional[int] = None,
@@ -747,8 +788,24 @@ async def async_get_file_with_limit(
                 if temp_file.seek(0, 2) <= 0:
                     raise EOFError("File downloaded is Empty")
                 temp_file.seek(0)
+        _remember_rkey(url)
     except httpx.HTTPStatusError as e:
         if e.response.status_code == 400:
+            fresh_rkey = await _fresh_rkey_for(url, wait=errcount == 0)
+            if fresh_rkey:
+                logger.warning(f"Retrying {url} with a fresh rkey.")
+                try:
+                    temp_file.close()
+                    return await async_get_file_with_limit(
+                        _RKEY_PARAM.sub(f"rkey={fresh_rkey}", url),
+                        max_bytes=max_bytes,
+                        errcount=errcount + 1,
+                        _normalize=False,
+                    )
+                except DownloadTooLargeError:
+                    raise
+                except Exception as retry_error:
+                    logger.error(f"Failed to download image with fresh rkey: {retry_error}")
             logger.warning(f"Appid mismatch for {url}, attempting retry with alternative appid.")
             # Extract appid from the URL
             parsed_url = urllib.parse.urlparse(url)
