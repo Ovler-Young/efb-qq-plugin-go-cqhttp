@@ -791,6 +791,7 @@ async def async_get_file_with_limit(
                     raise EOFError("File downloaded is Empty")
                 temp_file.seek(0)
         _remember_rkey(url)
+        temp_file.downloaded_url = url
     except httpx.HTTPStatusError as e:
         if _single:
             temp_file.close()

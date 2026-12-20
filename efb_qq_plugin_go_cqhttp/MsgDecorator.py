@@ -68,7 +68,7 @@ class QQMsgProcessor:
             return [efb_msg]
 
         efb_msg.type = MsgType.Image
-        efb_msg.vendor_specific["qq_image_url"] = data["url"]
+        efb_msg.vendor_specific["qq_image_url"] = getattr(efb_file, "downloaded_url", data["url"])
         efb_msg.file = efb_file
         mime = await asyncio.to_thread(magic.from_file, efb_msg.file.name, mime=True)
         if isinstance(mime, bytes):
