@@ -1,4 +1,5 @@
 import asyncio
+import base64
 import hashlib
 import json
 import logging
@@ -1047,6 +1048,46 @@ def _appid_of(url: str) -> Optional[int]:
         return None
 
 
+def _fileid_appid(url: str) -> Optional[int]:
+    """Return the appid in field 4 of the URL's base64 fileid; the URL's own appid label can disagree."""
+    values = urllib.parse.parse_qs(urllib.parse.urlparse(url).query).get("fileid")
+    fileid = values[0] if values else ""
+    if not fileid or fileid.isdigit():
+        return None
+    try:
+        data = base64.urlsafe_b64decode(fileid + "=" * (-len(fileid) % 4))
+    except ValueError:
+        return None
+    pos = 0
+
+    def varint() -> int:
+        nonlocal pos
+        number = shift = 0
+        while True:
+            byte = data[pos]
+            pos += 1
+            number |= (byte & 0x7F) << shift
+            shift += 7
+            if byte < 0x80:
+                return number
+
+    try:
+        while pos < len(data):
+            tag = varint()
+            if tag & 7 == 0:
+                value = varint()
+                if tag >> 3 == 4:
+                    return value if value in _RKEY_TYPES else None
+            elif tag & 7 == 2:
+                length = varint()
+                pos += length
+            else:
+                return None
+    except IndexError:
+        pass
+    return None
+
+
 async def async_get_file_with_limit(
     url: str,
     max_bytes: Optional[int] = None,
@@ -1117,9 +1158,12 @@ async def async_get_file_with_limit(
         if e.response.status_code == 400:
             fresh_rkey = None
             own_rkey = _RKEY_PARAM.search(url)
+            # The fileid's own appid decides the key type and the retry URL; the URL's label may be wrong.
+            fileid_appid = _fileid_appid(url)
+            relabel = fileid_appid is not None and fileid_appid != _appid_of(url)
             if errcount == 0 and own_rkey:
-                fresh_rkey = await get_fresh_rkey(_appid_of(url))
-                if not fresh_rkey:
+                fresh_rkey = await get_fresh_rkey(fileid_appid or _appid_of(url))
+                if not fresh_rkey and not relabel:
                     # Without /get_rkey, wait for a good 1407 download; with it, never block.
                     if _rkey_fetcher is None:
                         fresh_rkey = await _fresh_rkey_for(url)
@@ -1132,8 +1176,11 @@ async def async_get_file_with_limit(
                 logger.warning(f"Retrying {without_rkey(url)} with a fresh rkey.")
                 try:
                     temp_file.close()
+                    fresh_url = _RKEY_PARAM.sub(f"rkey={fresh_rkey}", url)
+                    if relabel:
+                        fresh_url = re.sub(r"(?<=[?&])appid=\d*", f"appid={fileid_appid}", fresh_url)
                     return await async_get_file_with_limit(
-                        _RKEY_PARAM.sub(f"rkey={fresh_rkey}", url),
+                        fresh_url,
                         max_bytes=max_bytes,
                         errcount=errcount + 1,
                         _normalize=False,
