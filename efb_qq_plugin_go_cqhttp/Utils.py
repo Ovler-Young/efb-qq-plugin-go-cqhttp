@@ -1,4 +1,6 @@
 import asyncio
+import base64
+import hashlib
 import json
 import logging
 import re
@@ -6,7 +8,7 @@ import tempfile
 import time
 import urllib.parse
 from pathlib import Path
-from typing import IO, Dict, Optional, Union
+from typing import IO, Any, Awaitable, Callable, Dict, Optional, Tuple, Union
 
 import httpx
 import pilk
@@ -935,22 +937,306 @@ def _remember_rkey(url: str) -> None:
         _fresh_rkey = (rkey, time.monotonic())
 
 
-async def _fresh_rkey_for(url: str) -> Optional[str]:
-    """Return a remembered rkey that differs from the URL's own and is young enough to still work.
-
-    With nothing usable remembered (e.g. right after a restart), wait a bounded time for a good 1407
-    download to provide one.
-    """
+def _remembered_rkey_for(url: str) -> Optional[str]:
+    """Return a remembered rkey that differs from the URL's own and is young enough to still work."""
     own = _rkey_of_1407_url(url)
     if own is None:
         return None
+    if _fresh_rkey and time.monotonic() - _fresh_rkey[1] < _FRESH_RKEY_MAX_AGE:
+        return _fresh_rkey[0] if _fresh_rkey[0] != own else None
+    return None
+
+
+async def _fresh_rkey_for(url: str) -> Optional[str]:
+    """Wait a bounded time for a good 1407 download to provide a remembered rkey.
+
+    Used when the client has no /get_rkey endpoint (older go-cqhttp builds).
+    """
+    if _rkey_of_1407_url(url) is None:
+        return None
     deadline = time.monotonic() + _FRESH_RKEY_WAIT
     while True:
-        if _fresh_rkey and time.monotonic() - _fresh_rkey[1] < _FRESH_RKEY_MAX_AGE:
-            return _fresh_rkey[0] if _fresh_rkey[0] != own else None
+        remembered = _remembered_rkey_for(url)
+        if remembered:
+            return remembered
         if time.monotonic() >= deadline:
             return None
         await asyncio.sleep(0.5)
+
+
+# --- Durable image recovery -------------------------------------------------
+#
+# Two recipes measured against the live account on 2026-12-20:
+#
+# A) /download?appid=<1407 group|1406 c2c>&fileid=<base64>&rkey=<fresh>&spec=0
+#    The rkey in a stored URL expires after ~57 min. A fresh one from go-cqhttp's
+#    /get_rkey (rescue build) recovers every base64 fileid seen (143/143).
+# B2) https://gchat.qpic.cn/gchatpic_new/0/<gid>-<numeric fileid|0>-<MD5>/0?term=2
+#    Needs only the group id and the image MD5, no rkey. The size segment must be 0.
+#    Recovered 58/58 numeric fileid rows and 5/98 gid+MD5-only rows.
+#
+# The helpers below are used by MsgDecorator.qq_image_wrapper after the original
+# URL failed, and by async_get_file_with_limit on a 400 so all callers benefit.
+_RKEY_TYPES = {1407: 20, 1406: 10}
+_RKEY_MAX_AGE = 45 * 60
+_RKEY_FETCH_TIMEOUT = 10.0
+_HEX32 = re.compile(r"(?<![0-9A-Fa-f])([0-9A-Fa-f]{32})(?![0-9A-Fa-f])")
+_BASE64_FILEID = re.compile(r"[A-Za-z0-9_-]{32,}")
+_GCHATPIC_HOST = "https://gchat.qpic.cn"
+_IMAGE_MAGIC = (b"\xff\xd8\xff", b"\x89PNG\r\n\x1a\n", b"GIF87a", b"GIF89a", b"BM")
+
+_rkey_fetcher: Optional[Callable[[], Awaitable[Any]]] = None
+_rkey_cache: Dict[int, Tuple[str, float]] = {}
+_rkey_fetch_lock: Optional[asyncio.Lock] = None
+
+
+def set_rkey_fetcher(fetcher: Optional[Callable[[], Awaitable[Any]]]) -> None:
+    """Install the coroutine that returns go-cqhttp's /get_rkey payload."""
+    global _rkey_fetcher
+    _rkey_fetcher = fetcher
+
+
+def _reset_rkey_state() -> None:
+    """Forget the fetcher and cached keys (tests, and after a login change)."""
+    global _rkey_fetcher, _rkey_fetch_lock
+    _rkey_fetcher = None
+    _rkey_fetch_lock = None
+    _rkey_cache.clear()
+
+
+def _rkey_records(payload: Any) -> Dict[int, str]:
+    """Read {type: rkey} from /get_rkey's envelope, its data list, or a bare list."""
+    if isinstance(payload, dict):
+        payload = payload.get("data")
+    if isinstance(payload, dict):
+        payload = [payload]
+    if not isinstance(payload, (list, tuple)):
+        return {}
+    records: Dict[int, str] = {}
+    for record in payload:
+        if not isinstance(record, dict):
+            continue
+        try:
+            key_type = int(record.get("type"))
+        except (TypeError, ValueError):
+            continue
+        rkey = record.get("rkey")
+        if rkey:
+            records[key_type] = str(rkey)
+    return records
+
+
+async def get_fresh_rkey(appid: Optional[int], max_age: float = _RKEY_MAX_AGE) -> Optional[str]:
+    """Return a cached rkey of the type <appid> uses, fetching both types at most once per max_age."""
+    global _rkey_fetch_lock
+    key_type = _RKEY_TYPES.get(appid)  # type: ignore[arg-type]
+    if key_type is None:
+        return None
+    now = time.monotonic()
+    cached = _rkey_cache.get(key_type)
+    if cached and now - cached[1] < max_age:
+        return cached[0]
+    fetcher = _rkey_fetcher
+    if fetcher is None:
+        return None
+    if _rkey_fetch_lock is None:
+        _rkey_fetch_lock = asyncio.Lock()
+    async with _rkey_fetch_lock:
+        now = time.monotonic()
+        cached = _rkey_cache.get(key_type)
+        if cached and now - cached[1] < max_age:
+            return cached[0]
+        try:
+            payload = await asyncio.wait_for(fetcher(), timeout=_RKEY_FETCH_TIMEOUT)
+        except Exception as e:
+            logger.warning("Could not fetch a fresh rkey: %s", e)
+            return None
+        records = _rkey_records(payload)
+        stamp = time.monotonic()
+        for record_type, rkey in records.items():
+            _rkey_cache[record_type] = (rkey, stamp)
+        return records.get(key_type)
+
+
+def _query_of(url: str) -> Dict[str, list]:
+    return urllib.parse.parse_qs(urllib.parse.urlparse(url).query)
+
+
+def _appid_of(url: str) -> Optional[int]:
+    values = _query_of(url).get("appid")
+    try:
+        return int(values[0]) if values else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _fileid_of(url: str) -> Optional[str]:
+    values = _query_of(url).get("fileid")
+    return values[0] if values else None
+
+
+def fileid_is_base64(fileid: Optional[str]) -> bool:
+    """Recipe A needs a real base64 fileid; a numeric one answers 400 even with a fresh rkey."""
+    return bool(fileid) and not str(fileid).isdigit() and bool(_BASE64_FILEID.fullmatch(str(fileid)))
+
+
+def _fileid_field2_sha1(fileid: str) -> Optional[str]:
+    """Return the SHA-1 stored in field 2 of the fileid protobuf, when it has one."""
+    try:
+        data = base64.urlsafe_b64decode(fileid + "=" * (-len(fileid) % 4))
+    except Exception:
+        return None
+    i = 0
+    try:
+        while i < len(data):
+            key = shift = 0
+            while True:
+                byte = data[i]
+                i += 1
+                key |= (byte & 0x7F) << shift
+                shift += 7
+                if byte < 0x80:
+                    break
+            field, wire_type = key >> 3, key & 7
+            if wire_type == 0:
+                while data[i] & 0x80:
+                    i += 1
+                i += 1
+            elif wire_type == 2:
+                length = shift = 0
+                while True:
+                    byte = data[i]
+                    i += 1
+                    length |= (byte & 0x7F) << shift
+                    shift += 7
+                    if byte < 0x80:
+                        break
+                if field == 2:
+                    return data[i : i + length].hex()
+                i += length
+            else:
+                return None
+    except IndexError:
+        return None
+    return None
+
+
+def build_download_url(appid: int, fileid: str, rkey: str) -> str:
+    query = urllib.parse.urlencode({"appid": appid, "fileid": fileid, "rkey": rkey, "spec": 0})
+    return f"{_GCHATPIC_HOST}/download?{query}"
+
+
+def with_fresh_rkey(url: str, rkey: str) -> str:
+    """Replace the URL's own rkey in place, keeping every other parameter."""
+    return _RKEY_PARAM.sub(lambda _match: "rkey=" + rkey, url, count=1)
+
+
+def image_md5(url: Optional[str], file_name: Optional[str] = None) -> Optional[str]:
+    """Find the image MD5 in file=<md5>.image, or in a gchatpic_new path."""
+    for value in (file_name, url):
+        if not value:
+            continue
+        match = _HEX32.search(value)
+        if match:
+            return match.group(1).lower()
+    return None
+
+
+def group_id_of(chat_uid: Optional[str]) -> Optional[str]:
+    """Group id from an EFB chat uid (group_<gid>); private chats have none."""
+    if not chat_uid:
+        return None
+    match = re.fullmatch(r"group[_-]?(\d+)", str(chat_uid))
+    return match.group(1) if match else None
+
+
+def numeric_fileid_of(url: str) -> Optional[str]:
+    """The numeric fileid recipe B2 can use, from /download?fileid= or gchatpic_new."""
+    fileid = _fileid_of(url)
+    if fileid and str(fileid).isdigit():
+        return str(fileid)
+    match = re.search(r"/gchatpic_new/0/\d+-(\d+)-[0-9A-Fa-f]{32}/", url)
+    return match.group(1) if match else None
+
+
+def build_gchatpic_url(group_id: Optional[str], md5: Optional[str], fileid: Optional[str] = None) -> Optional[str]:
+    """Recipe B2: the fileid segment is optional (0), the size segment must be 0."""
+    if not group_id or not md5:
+        return None
+    gid = str(group_id)
+    if not gid.isdigit():
+        return None
+    fid = str(fileid) if fileid and str(fileid).isdigit() else "0"
+    return f"{_GCHATPIC_HOST}/gchatpic_new/0/{gid}-{fid}-{md5.upper()}/0?term=2"
+
+
+def looks_like_image(data: bytes) -> bool:
+    return any(data.startswith(magic) for magic in _IMAGE_MAGIC)
+
+
+def _digest_of(file_obj: IO, algorithm: str) -> str:
+    digest = hashlib.new(algorithm)
+    file_obj.seek(0)
+    while True:
+        chunk = file_obj.read(1024 * 1024)
+        if not chunk:
+            break
+        digest.update(chunk)
+    file_obj.seek(0)
+    return digest.hexdigest()
+
+
+async def _verified(file_obj: IO, sha1: Optional[str] = None, md5: Optional[str] = None) -> bool:
+    """Reject HTML error pages and mismatched bodies; MD5 wins when known."""
+    head = file_obj.read(16)
+    file_obj.seek(0)
+    if not looks_like_image(head):
+        return False
+    if md5:
+        return (await asyncio.to_thread(_digest_of, file_obj, "md5")) == md5.lower()
+    if sha1:
+        return (await asyncio.to_thread(_digest_of, file_obj, "sha1")) == sha1.lower()
+    return True
+
+
+async def retry_qq_image(
+    url: str,
+    file_name: Optional[str] = None,
+    chat_uid: Optional[str] = None,
+    max_bytes: Optional[int] = None,
+) -> Optional[IO]:
+    """Recover an image whose original URL failed, using recipe A then B2.
+
+    Returns an open temporary file, or None so the caller keeps its existing failure text.
+    """
+    candidates: list = []
+    appid = _appid_of(url or "")
+    chat_group = group_id_of(chat_uid)
+    if appid is None and chat_uid and str(chat_uid).startswith("group"):
+        appid = 1407
+    fileid = _fileid_of(url or "")
+    if appid in _RKEY_TYPES and fileid_is_base64(fileid):
+        rkey = await get_fresh_rkey(appid)
+        if rkey:
+            candidates.append(("A", build_download_url(appid, fileid, rkey), _fileid_field2_sha1(fileid), None))
+    md5 = image_md5(url, file_name)
+    b2 = build_gchatpic_url(chat_group, md5, numeric_fileid_of(url or ""))
+    if b2:
+        candidates.append(("B2", b2, None, md5))
+    for kind, candidate, sha1, want_md5 in candidates:
+        try:
+            file_obj = await async_get_file_with_limit(
+                candidate, max_bytes=max_bytes, _normalize=False, _single=True
+            )
+        except Exception as e:
+            logger.warning("Image retry recipe %s failed for %s: %s", kind, candidate, e)
+            continue
+        if await _verified(file_obj, sha1=sha1, md5=want_md5):
+            logger.info("Recovered image with recipe %s: %s", kind, candidate)
+            return file_obj
+        logger.warning("Image retry recipe %s returned a non-matching body: %s", kind, candidate)
+        file_obj.close()
+    return None
 
 
 async def async_get_file_with_limit(
@@ -1020,7 +1306,15 @@ async def async_get_file_with_limit(
             temp_file.close()
             raise
         if e.response.status_code == 400:
-            fresh_rkey = await _fresh_rkey_for(url) if errcount == 0 else None
+            fresh_rkey = None
+            if errcount == 0 and _RKEY_PARAM.search(url):
+                fresh_rkey = await get_fresh_rkey(_appid_of(url))
+                if not fresh_rkey:
+                    # Without /get_rkey, wait for a good 1407 download; with it, never block.
+                    if _rkey_fetcher is None:
+                        fresh_rkey = await _fresh_rkey_for(url)
+                    else:
+                        fresh_rkey = _remembered_rkey_for(url)
             if fresh_rkey:
                 logger.warning(f"Retrying {url} with a fresh rkey.")
                 try:

@@ -16,9 +16,13 @@ MD5_FILE = "0123456789abcdef0123456789abcdef.image"
 class FreshRkeyTest(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.requested = []
-        patcher = patch.object(Utils, "_fresh_rkey", None)
-        patcher.start()
-        self.addCleanup(patcher.stop)
+        # These tests cover the pre-/get_rkey fallback path; keep another test's client from installing one.
+        for target, value in (("_fresh_rkey", None), ("_rkey_fetcher", None), ("_rkey_fetch_lock", None)):
+            patcher = patch.object(Utils, target, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+            if target == "_rkey_fetch_lock":
+                self.addCleanup(Utils._rkey_cache.clear)
         client_class = httpx.AsyncClient
 
         def serve(request):

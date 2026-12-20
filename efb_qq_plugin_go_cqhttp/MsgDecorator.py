@@ -20,6 +20,7 @@ from .Utils import (
     download_voice,
     download_file_with_limit,
     DownloadTooLargeError,
+    retry_qq_image,
 )
 
 if TYPE_CHECKING:
@@ -61,7 +62,7 @@ class QQMsgProcessor:
     def __init__(self, instance: "GoCQHttp"):
         self.inst = instance
 
-    async def qq_image_wrapper(self, data, _: Chat = None):
+    async def qq_image_wrapper(self, data, chat: Chat = None):
         efb_msg = Message()
         if "url" not in data:
             efb_msg.type = MsgType.Text
@@ -87,6 +88,18 @@ class QQMsgProcessor:
             mb = int(limit / (1024 * 1024)) if limit else 0
             placeholder.text = f"[Image exceeds size limit ({mb} MB). Not auto-downloaded]\n{data.get('url','')}"
             return [placeholder]
+
+        if efb_file is None:
+            # The stored URL failed: retry once with recipe A (fresh rkey) or B2 (gid + MD5).
+            try:
+                efb_file = await retry_qq_image(
+                    data.get("url", ""),
+                    data.get("file"),
+                    getattr(chat, "uid", None),
+                    max_bytes=getattr(self.inst, "file_size_limit_bytes", None),
+                )
+            except Exception:
+                self.logger.exception("Image retry raised; keeping the failure text")
 
         if efb_file is None:
             efb_msg.type = MsgType.Text
