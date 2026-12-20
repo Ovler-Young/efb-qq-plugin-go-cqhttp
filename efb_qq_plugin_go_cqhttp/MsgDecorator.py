@@ -15,6 +15,7 @@ from PIL import Image
 
 from .Utils import (
     CUSTOM_EMOJI_VENDOR_KEY,
+    QQ_STICKER_VENDOR_KEY,
     cq_get_image,
     download_file,
     download_voice,
@@ -30,6 +31,11 @@ if TYPE_CHECKING:
 
 # Pictures of QQ's built-in faces (the animated APNG and the static PNG), mirrored from QQ's own assets.
 QFACE_ASSET_URL = "https://koishi.js.org/QFace/assets/qq_emoji/{id}/{kind}/{id}.png"
+
+
+# QQ image biz types (the picture's `subType`) that are stickers: saved custom face, hot, doutu, smart, sticker,
+# sticker ad, related emotion, hot search. 0 is a plain picture and 8 a selfie.
+QQ_STICKER_SUBTYPES = frozenset({1, 2, 3, 4, 7, 9, 10, 13})
 
 
 def _apng_to_gif(path: str) -> "IO | None":
@@ -122,6 +128,12 @@ class QQMsgProcessor:
         efb_msg.mime = mime
         if "gif" in mime:
             efb_msg.type = MsgType.Animation
+        try:
+            is_sticker = int(data.get("subType", 0)) in QQ_STICKER_SUBTYPES
+        except (TypeError, ValueError):
+            is_sticker = False
+        if is_sticker and data.get("type", "") != "flash":
+            efb_msg.vendor_specific[QQ_STICKER_VENDOR_KEY] = True
         return [efb_msg]
 
     async def _qq_picture(self, url: str, name: str, chat: Chat = None) -> "Message | None":

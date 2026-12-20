@@ -43,6 +43,7 @@ from .Exceptions import (
 )
 from .MsgDecorator import QQMsgProcessor
 from .Utils import (
+    QQ_STICKER_VENDOR_KEY,
     load_qq_face_map,
     qq_face_names,
     async_send_messages_to_master,
@@ -322,6 +323,8 @@ class GoCQHttp(BaseClient):
                     fmt_forward_msgs.insert(0, header_msg)
                     fmt_forward_msgs.append(footer_msg)
                     main_text, messages, _, emoji_list = await message_elements_wrapper(context, fmt_forward_msgs, chat)
+                    for forwarded in messages:
+                        forwarded.vendor_specific.pop(QQ_STICKER_VENDOR_KEY, None)
                 except Exception as e:
                     self.logger.warning(f"Failed to fetch forwarded message {msg_data.get('id')}: {e!r}")
                     return "[合并转发消息无法获取]", [], [], []
