@@ -843,6 +843,9 @@ qq_sface_list = {
 # Where the Telegram master reads custom emoji inside a message text: [(start, end, custom_emoji_id), ...].
 CUSTOM_EMOJI_VENDOR_KEY = "blueset.telegram.custom_emoji"
 
+# Set to True on an Image/Animation message that QQ marks as a sticker; the Telegram master then sends it as one.
+QQ_STICKER_VENDOR_KEY = "blueset.telegram.qq_sticker"
+
 
 def load_qq_face_map(path: Path) -> Dict[int, Dict[str, str]]:
     """
