@@ -13,6 +13,7 @@ on a worker thread because it copies and verifies the file.
 
 from __future__ import annotations
 
+import csv
 import hashlib
 import logging
 import os
@@ -33,6 +34,7 @@ MD5_RE = re.compile(r"[0-9A-Fa-f]{32}")
 # enumerating it over HTTP is not cheap and the image scan already covers local
 # copies.
 DEFAULT_ROOTS: Sequence[str] = (
+    "/root/rescue/out/b_solve/b-stores/stable35",
     "/root/cq/data/cache",
     "/root/cq/data/images",
     "/root/rescue/out/b_recovery/files",
@@ -45,6 +47,8 @@ DEFAULT_ROOTS: Sequence[str] = (
 )
 DEFAULT_SEED_TSV = "/root/rescue/out/b_solve/b-nt/cache_content_all.tsv"
 SEED_ROOT = "/root/cq/data/cache"
+DEFAULT_SEED_MANIFEST = "/root/rescue/out/b_solve/b-stores/stable35/MANIFEST.csv"
+SEED_MANIFEST_BASE = "/root/rescue/out/b_solve/b-stores"
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS files (
@@ -87,6 +91,8 @@ class ImageCacheIndex:
         roots: Sequence[str] = DEFAULT_ROOTS,
         seed_tsv: Optional[str] = DEFAULT_SEED_TSV,
         seed_root: str = SEED_ROOT,
+        seed_manifest: Optional[str] = DEFAULT_SEED_MANIFEST,
+        seed_manifest_base: str = SEED_MANIFEST_BASE,
         refresh_seconds: float = 600.0,
         max_file_bytes: int = 256 * 1024 * 1024,
     ) -> None:
@@ -94,6 +100,8 @@ class ImageCacheIndex:
         self.roots = tuple(r for r in roots if os.path.isdir(r))
         self.seed_tsv = seed_tsv
         self.seed_root = seed_root
+        self.seed_manifest = seed_manifest
+        self.seed_manifest_base = seed_manifest_base
         self.refresh_seconds = refresh_seconds
         self.max_file_bytes = max_file_bytes
         self._scan_lock = threading.Lock()
@@ -148,6 +156,59 @@ class ImageCacheIndex:
     # --- build -------------------------------------------------------------
 
     def seed(self) -> int:
+        """Load both pre-computed inventories, each only when its file changed."""
+        return self._seed_tsv() + self._seed_manifest()
+
+    def _seed_manifest(self) -> int:
+        """Seed the stable35 manifest (hash, bytes, local_path) without hashing it."""
+        if not self.seed_manifest or not os.path.isfile(self.seed_manifest):
+            return 0
+        stat = os.stat(self.seed_manifest)
+        stamp = f"{self.seed_manifest_base}|{stat.st_mtime_ns}|{stat.st_size}"
+        self.open()
+        conn = self._connect()
+        try:
+            row = conn.execute("SELECT value FROM meta WHERE key='seed_manifest'").fetchone()
+            if row and row[0] == stamp:
+                return 0
+            inserted = 0
+            seen = set()
+            with open(self.seed_manifest, encoding="utf-8", errors="replace") as handle:
+                for record in csv.DictReader(handle):
+                    digest = (record.get("hash") or "").strip().lower()
+                    size_text = (record.get("bytes") or "").strip()
+                    relative = (record.get("local_path") or "").strip()
+                    if not MD5_RE.fullmatch(digest) or not relative:
+                        continue
+                    try:
+                        size = int(size_text)
+                    except ValueError:
+                        continue
+                    path = os.path.join(self.seed_manifest_base, relative)
+                    if path in seen:
+                        continue
+                    try:
+                        actual = os.stat(path)
+                    except OSError:
+                        continue
+                    if actual.st_size <= 0 or actual.st_size != size:
+                        continue
+                    seen.add(path)
+                    conn.execute(
+                        "INSERT INTO files(path, root, size, mtime, md5) VALUES(?,?,?,?,?) "
+                        "ON CONFLICT(path) DO UPDATE SET root=excluded.root, size=excluded.size, "
+                        "mtime=excluded.mtime, md5=excluded.md5",
+                        (path, os.path.dirname(path), actual.st_size, actual.st_mtime, digest),
+                    )
+                    inserted += 1
+            conn.execute("INSERT OR REPLACE INTO meta(key, value) VALUES('seed_manifest', ?)", (stamp,))
+            conn.commit()
+            logger.info("Seeded %d stable manifest files from %s", inserted, self.seed_manifest)
+            return inserted
+        finally:
+            conn.close()
+
+    def _seed_tsv(self) -> int:
         """Load the pre-computed cache TSV when it is new; stat-check every row.
 
         The TSV only maps ``md5, size, cache filename``.  It is trusted for the

@@ -13,7 +13,7 @@ class ImageCacheIndexTest(unittest.TestCase):
         self.root = Path(self.tmp.name) / "cache"
         self.root.mkdir()
         self.db = Path(self.tmp.name) / "index.sqlite3"
-        self.index = ImageCacheIndex(self.db, roots=(str(self.root),), seed_tsv=None, refresh_seconds=999)
+        self.index = ImageCacheIndex(self.db, roots=(str(self.root),), seed_tsv=None, seed_manifest=None, refresh_seconds=999)
 
     def tearDown(self):
         self.tmp.cleanup()
@@ -94,7 +94,9 @@ class ImageCacheIndexTest(unittest.TestCase):
         tsv = Path(self.tmp.name) / "cache.tsv"
         tsv.write_text("%s\t%d\tseed.cache\n" % (md5, path.stat().st_size))
 
-        seeded = ImageCacheIndex(self.db, roots=(str(self.root),), seed_tsv=str(tsv), seed_root=str(self.root))
+        seeded = ImageCacheIndex(
+            self.db, roots=(str(self.root),), seed_tsv=str(tsv), seed_root=str(self.root), seed_manifest=None
+        )
         self.assertEqual(seeded.seed(), 1)
         self.assertEqual(seeded.lookup(md5), [str(path)])
         self.assertEqual(seeded.seed(), 0)  # unchanged TSV is not replayed
@@ -108,7 +110,54 @@ class ImageCacheIndexTest(unittest.TestCase):
         tsv = Path(self.tmp.name) / "cache.tsv"
         tsv.write_text("%s\t%d\tseed.cache\n" % (md5, 5))
 
-        index = ImageCacheIndex(self.db, roots=(str(self.root),), seed_tsv=str(tsv), seed_root=str(self.root))
+        index = ImageCacheIndex(
+            self.db, roots=(str(self.root),), seed_tsv=str(tsv), seed_root=str(self.root), seed_manifest=None
+        )
+        self.assertEqual(index.seed(), 0)
+
+    def test_manifest_seed_adds_stable35_files_without_hashing(self):
+        stable = Path(self.tmp.name) / "b-stores" / "stable35"
+        stable.mkdir(parents=True)
+        body = b"stable image"
+        digest = hashlib.md5(body).hexdigest()
+        (stable / digest).write_bytes(body)
+        manifest = stable / "MANIFEST.csv"
+        manifest.write_text(
+            "hash,bytes,local_path,sid\n%s,%d,stable35/%s,%s\n"
+            % (digest, len(body), digest, "885268942_270891831")
+        )
+
+        index = ImageCacheIndex(
+            self.db,
+            roots=(str(stable),),
+            seed_tsv=None,
+            seed_manifest=str(manifest),
+            seed_manifest_base=str(stable.parent),
+        )
+        self.assertEqual(index.seed(), 1)
+        self.assertEqual(index.lookup(digest), [str(stable / digest)])
+        self.assertEqual(index.seed(), 0)
+
+        handle = index.read(digest)
+        self.assertEqual(handle.read(), body)
+        handle.close()
+
+    def test_manifest_seed_skips_wrong_size(self):
+        stable = Path(self.tmp.name) / "b-stores" / "stable35"
+        stable.mkdir(parents=True)
+        body = b"stable image"
+        digest = hashlib.md5(body).hexdigest()
+        (stable / digest).write_bytes(body)
+        manifest = stable / "MANIFEST.csv"
+        manifest.write_text("hash,bytes,local_path\n%s,%d,stable35/%s\n" % (digest, len(body) + 1, digest))
+
+        index = ImageCacheIndex(
+            self.db,
+            roots=(str(stable),),
+            seed_tsv=None,
+            seed_manifest=str(manifest),
+            seed_manifest_base=str(stable.parent),
+        )
         self.assertEqual(index.seed(), 0)
 
     def test_stats_counts_rows_and_content_bytes(self):
