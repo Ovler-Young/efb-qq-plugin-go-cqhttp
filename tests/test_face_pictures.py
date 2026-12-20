@@ -4,10 +4,12 @@ import tempfile
 import unittest
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import httpx
 from ehforwarderbot import MsgType, coordinator
 from ehforwarderbot.channel import SlaveChannel
 from PIL import Image
 
+from efb_qq_plugin_go_cqhttp import Utils
 from efb_qq_plugin_go_cqhttp.GoCQHttp import GoCQHttp
 from efb_qq_plugin_go_cqhttp.Utils import qq_emoji_list
 
@@ -30,7 +32,7 @@ def download_of(files):
     async def fetch(url, *args, **kwargs):
         if url not in files:
             return None
-        temp = tempfile.NamedTemporaryFile()
+        temp = tempfile.NamedTemporaryFile()  # noqa: SIM115
         temp.write(files[url])
         temp.seek(0)
         return temp
@@ -133,3 +135,20 @@ class FacePicturesTest(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(msg.type, MsgType.Text)
         self.assertEqual(msg.text, qq_emoji_list[BIG_FACE_ID])
+
+
+class MissingBigFaceTest(unittest.IsolatedAsyncioTestCase):
+    async def test_a_404_is_not_retried(self):
+        requested = []
+
+        def serve(request):
+            requested.append(str(request.url))
+            return httpx.Response(404)
+
+        client_class = httpx.AsyncClient
+        with patch.object(
+            Utils.httpx, "AsyncClient", lambda **kw: client_class(transport=httpx.MockTransport(serve), **kw)
+        ):
+            self.assertIsNone(await Utils.cq_get_image(APNG_URL, max_bytes=10))
+
+        self.assertEqual(requested, [APNG_URL])

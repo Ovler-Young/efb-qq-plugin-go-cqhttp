@@ -6,7 +6,7 @@ import logging
 import sys
 import tempfile
 from urllib.parse import parse_qs, urlparse
-from typing import IO, TYPE_CHECKING, Optional
+from typing import IO, TYPE_CHECKING
 
 import magic
 from ehforwarderbot import Chat, Message, MsgType
@@ -23,7 +23,7 @@ if TYPE_CHECKING:
 QFACE_ASSET_URL = "https://koishi.js.org/QFace/assets/qq_emoji/{id}/{kind}/{id}.png"
 
 
-def _apng_to_gif(path: str) -> Optional[IO]:
+def _apng_to_gif(path: str) -> "IO | None":
     """Return a looping GIF with the frames of the animated PNG at `path`, or None if it is not animated."""
     with Image.open(path) as apng:
         frame_count = getattr(apng, "n_frames", 1)
@@ -35,7 +35,7 @@ def _apng_to_gif(path: str) -> Optional[IO]:
             apng.seek(index)
             frames.append(apng.convert("RGBA"))
             durations.append(apng.info.get("duration", 40))
-    gif = tempfile.NamedTemporaryFile()
+    gif = tempfile.NamedTemporaryFile()  # noqa: SIM115 - handed on to the message, which closes it
     try:
         frames[0].save(
             gif, format="GIF", save_all=True, append_images=frames[1:], duration=durations, loop=0, disposal=2
@@ -111,7 +111,7 @@ class QQMsgProcessor:
             efb_msg.type = MsgType.Animation
         return [efb_msg]
 
-    async def _qq_picture(self, url: str, name: str, chat: Chat = None) -> Optional[Message]:
+    async def _qq_picture(self, url: str, name: str, chat: Chat = None) -> "Message | None":
         """Download a picture through the image path; None unless it arrived as an Image or Animation."""
         messages = await self.qq_image_wrapper({"url": url, "file": name}, chat)
         if len(messages) != 1:
