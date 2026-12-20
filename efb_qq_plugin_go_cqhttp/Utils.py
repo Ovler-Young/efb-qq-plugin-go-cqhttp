@@ -793,7 +793,8 @@ async def async_get_file_with_limit(
         _remember_rkey(url)
         temp_file.downloaded_url = url
     except httpx.HTTPStatusError as e:
-        if _single:
+        if _single or (e.response.status_code == 404 and retry_url == url):
+            # A missing file stays missing; with no other URL to try, retrying only repeats the 404.
             temp_file.close()
             raise
         if e.response.status_code == 400:
