@@ -52,6 +52,7 @@ from .Utils import (
     download_user_avatar,
     process_quote_text,
     qq_emoji_list,
+    set_rkey_fetcher,
     strf_time,
     DownloadTooLargeError,
 )
@@ -128,6 +129,8 @@ class GoCQHttp(BaseClient):
             access_token=self.client_config["access_token"],
             api_timeout_sec=self.coolq_api_timeout,
         )
+        # An image URL whose rkey expired is retried with a fresh key from /get_rkey.
+        set_rkey_fetcher(self._fetch_rkeys)
         self.channel = channel
         self.chat_manager = ChatManager(channel)
 
@@ -1247,6 +1250,10 @@ class GoCQHttp(BaseClient):
             raise api_ex
         else:
             return res
+
+    async def _fetch_rkeys(self):
+        """Return the QQ client's /get_rkey payload."""
+        return await self.coolq_api_query("get_rkey")
 
     async def check_running_status(self):
         res = await self._coolq_api_wrapper("get_status")

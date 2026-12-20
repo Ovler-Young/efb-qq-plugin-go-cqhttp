@@ -20,6 +20,8 @@ from .Utils import (
     download_voice,
     download_file_with_limit,
     DownloadTooLargeError,
+    retry_image_by_md5,
+    without_rkey,
 )
 
 if TYPE_CHECKING:
@@ -89,6 +91,9 @@ class QQMsgProcessor:
             return [placeholder]
 
         if efb_file is None:
+            efb_file = await retry_image_by_md5(data["url"], data.get("file"), max_bytes=limit or None)
+
+        if efb_file is None:
             efb_msg.type = MsgType.Text
             if data.get("file"):
                 efb_msg.filename = data["file"]
@@ -100,7 +105,9 @@ class QQMsgProcessor:
                     f"[Image download failed locally, but receiving platform may still be able to load it]\n{url}"
                 )
             self.logger.warning(
-                "Image download failed. URL: %s, File: %s", data.get("url", "N/A"), data.get("file", "N/A")
+                "Image download failed. URL: %s, File: %s",
+                without_rkey(data.get("url", "N/A")),
+                data.get("file", "N/A"),
             )
             return [efb_msg]
 
@@ -647,7 +654,7 @@ class QQMsgProcessor:
             if efb_file is None:
                 efb_msg.type = MsgType.Text
                 efb_msg.text = f"[Video download failed locally, but receiving platform may still be able to load it]\n{data.get('url', '')}"
-                self.logger.warning("Failed to download video from URL: %s", data.get("url", "N/A"))
+                self.logger.warning("Failed to download video from URL: %s", without_rkey(data.get("url", "N/A")))
                 return [efb_msg]
 
             efb_msg.type = MsgType.Video
@@ -668,7 +675,7 @@ class QQMsgProcessor:
         except Exception:
             efb_msg.type = MsgType.Text
             efb_msg.text = f"[Video download failed]\n{data.get('url', '')}"
-            self.logger.warning("Failed to download video from URL: %s", data.get("url", "N/A"))
+            self.logger.warning("Failed to download video from URL: %s", without_rkey(data.get("url", "N/A")))
         return [efb_msg]
 
     def qq_redbag_wrapper(self, data, _: Chat = None):

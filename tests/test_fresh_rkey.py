@@ -4,6 +4,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import httpx
+from ehforwarderbot import MsgType
 
 from efb_qq_plugin_go_cqhttp import Utils
 from efb_qq_plugin_go_cqhttp.GoCQHttp import GoCQHttp
@@ -16,9 +17,14 @@ MD5_FILE = "0123456789abcdef0123456789abcdef.image"
 class FreshRkeyTest(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.requested = []
-        patcher = patch.object(Utils, "_fresh_rkey", None)
-        patcher.start()
-        self.addCleanup(patcher.stop)
+        # These tests cover the path without /get_rkey; a client built by another test installs a fetcher.
+        for patcher in (
+            patch.object(Utils, "_fresh_rkey", None),
+            patch.object(Utils, "_rkey_fetcher", None),
+            patch.dict(Utils._rkey_cache, clear=True),
+        ):
+            patcher.start()
+            self.addCleanup(patcher.stop)
         client_class = httpx.AsyncClient
 
         def serve(request):
@@ -88,6 +94,93 @@ class FreshRkeyTest(unittest.IsolatedAsyncioTestCase):
             result, _ = await asyncio.gather(Utils.async_get_file_with_limit(URL, max_bytes=10), late_good_download())
 
         self.assertEqual(result.read(), b"image")
+
+
+class GetRkeyTest(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.requested = []
+        self.fetches = 0
+
+        async def fetch_rkeys():
+            self.fetches += 1
+            return [{"type": 20, "rkey": "GROUPKEY"}, {"type": 10, "rkey": "PRIVATEKEY"}]
+
+        for patcher in (
+            patch.object(Utils, "_rkey_fetcher", fetch_rkeys),
+            patch.object(Utils, "_rkey_fetch_lock", None),
+            patch.dict(Utils._rkey_cache, clear=True),
+            patch.object(Utils, "_fresh_rkey", None),
+        ):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        client_class = httpx.AsyncClient
+
+        def serve(request):
+            self.requested.append(str(request.url))
+            if "rkey=GROUPKEY" in str(request.url) or "rkey=PRIVATEKEY" in str(request.url):
+                return httpx.Response(200, content=b"image")
+            return httpx.Response(400)
+
+        def client(**kwargs):
+            return client_class(transport=httpx.MockTransport(serve), **kwargs)
+
+        patcher = patch.object(Utils.httpx, "AsyncClient", client)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    async def test_expired_rkey_is_retried_with_the_key_from_get_rkey(self):
+        result = await Utils.async_get_file_with_limit(URL, max_bytes=10)
+
+        self.assertEqual(result.read(), b"image")
+        self.assertEqual(self.requested, [URL, URL.replace("OLD", "GROUPKEY")])
+
+    async def test_private_image_gets_the_private_key_and_one_fetch_serves_both(self):
+        private_url = URL.replace("appid=1407", "appid=1406")
+        (await Utils.async_get_file_with_limit(URL, max_bytes=10)).close()
+
+        result = await Utils.async_get_file_with_limit(private_url, max_bytes=10)
+
+        self.assertEqual(result.read(), b"image")
+        self.assertEqual(self.requested[-1], private_url.replace("OLD", "PRIVATEKEY"))
+        self.assertEqual(self.fetches, 1)
+
+    async def test_failing_get_rkey_does_not_wait_for_a_remembered_key(self):
+        async def offline():
+            raise RuntimeError("offline")
+
+        with patch.object(Utils, "_rkey_fetcher", offline), patch.object(Utils, "_FRESH_RKEY_WAIT", 30):
+            started = asyncio.get_running_loop().time()
+            self.assertIsNone(await Utils.cq_get_image(URL, max_bytes=10))
+
+        self.assertLess(asyncio.get_running_loop().time() - started, 5)
+
+    def test_get_rkey_envelope_and_bare_list_are_both_read(self):
+        self.assertEqual(Utils._rkey_records({"data": [{"type": 20, "rkey": "A"}]}), {20: "A"})
+        self.assertEqual(Utils._rkey_records([{"type": "10", "rkey": "B"}]), {10: "B"})
+        self.assertEqual(Utils._rkey_records({"retcode": 1}), {})
+
+    async def test_no_rkey_reaches_the_logs(self):
+        url = URL.replace("OLD", "OLDKEY") + "&spec=0"
+
+        async def revoked_key():
+            return [{"type": 20, "rkey": "REVOKEDKEY"}]
+
+        with (
+            patch.object(Utils, "_rkey_fetcher", revoked_key),
+            patch("efb_qq_plugin_go_cqhttp.MsgDecorator.retry_image_by_md5", return_value=None),
+        ):
+            processor = QQMsgProcessor(GoCQHttp.__new__(GoCQHttp))
+            processor.inst.file_size_limit_bytes = 10
+            with self.assertLogs("efb_qq_plugin_go_cqhttp", level="WARNING") as logs:
+                (message,) = await processor.qq_image_wrapper({"file": MD5_FILE, "url": url})
+
+        self.assertEqual(message.type, MsgType.Text)
+        self.assertIn("rkey=REVOKEDKEY", "".join(self.requested))
+        output = "\n".join(logs.output)
+        self.assertIn("with a fresh rkey", output)
+        self.assertIn("fileid=abc", output)
+        self.assertNotIn("OLDKEY", output)
+        self.assertNotIn("REVOKEDKEY", output)
 
 
 class ImageSourceUrlTest(unittest.IsolatedAsyncioTestCase):
