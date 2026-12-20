@@ -325,6 +325,10 @@ class GoCQHttp(BaseClient):
                     return "[合并转发消息无法获取]", [], [], []
                 return main_text, messages, [], emoji_list
             else:
+                if msg_type == "image" and "message_id" in context:
+                    # Keep the message id so qq_image_wrapper can ask get_msg for the fileid.
+                    msg_data = dict(msg_data)
+                    msg_data["_message_id"] = context["message_id"]
                 messages.extend(await self.call_msg_decorator(msg_type, msg_data, chat))
             return main_text, messages, at_list, emoji_list
 

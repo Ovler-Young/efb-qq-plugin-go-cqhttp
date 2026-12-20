@@ -65,7 +65,11 @@ class UrlRecipeTest(unittest.TestCase):
     def test_md5_comes_from_file_name_first(self):
         url = "https://gchat.qpic.cn/gchatpic_new/0/1-0-" + "A" * 32 + "/0?term=2"
         self.assertEqual(Utils.image_md5(url, "b" * 32 + ".image"), "b" * 32)
-        self.assertEqual(Utils.image_md5(url, "data/cache/x.cache"), "a" * 32)
+
+    def test_cache_file_name_is_not_mistaken_for_the_image_md5(self):
+        url = "https://gchat.qpic.cn/gchatpic_new/0/0-0-" + "A" * 32 + "/0?term=2"
+        self.assertEqual(Utils.image_md5(url, "data/cache/" + "b" * 32 + ".cache"), "a" * 32)
+        self.assertIsNone(Utils.image_md5("https://gchat.qpic.cn/download?fileid=1", "data/cache/" + "b" * 32 + ".cache"))
 
     def test_group_id_only_from_group_uids(self):
         self.assertEqual(Utils.group_id_of("group_336064183"), "336064183")
@@ -232,6 +236,30 @@ class ImageWrapperTest(unittest.IsolatedAsyncioTestCase):
         self.assertIs(message.file, self.photo)
         retry.assert_awaited_once()
         self.assertEqual(retry.await_args.args[2], "group_932978658")
+
+    async def test_get_msg_fills_the_numeric_fileid_used_by_b2(self):
+        self.inst.coolq_api_query = AsyncMock(
+            return_value={
+                "message": [
+                    {
+                        "type": "image",
+                        "data": {"file": "x.image", "url": "https://gchat.qpic.cn/download?appid=1407&fileid=2879596660"},
+                    }
+                ]
+            }
+        )
+        data = {
+            "url": "https://gchat.qpic.cn/gchatpic_new/0/0-0-ABCDEF0123456789ABCDEF0123456789/0?term=2",
+            "file": "x.image",
+            "_message_id": 42,
+        }
+        with patch("efb_qq_plugin_go_cqhttp.MsgDecorator.cq_get_image", return_value=None), patch(
+            "efb_qq_plugin_go_cqhttp.MsgDecorator.retry_qq_image", new=AsyncMock(return_value=self.photo)
+        ) as retry:
+            await self.processor.qq_image_wrapper(data, self.chat)
+
+        self.inst.coolq_api_query.assert_awaited_once_with("get_msg", message_id=42)
+        self.assertIn("fileid=2879596660", retry.await_args.args[0])
 
     async def test_failure_text_is_kept_when_every_recipe_fails(self):
         with patch("efb_qq_plugin_go_cqhttp.MsgDecorator.cq_get_image", return_value=None), patch(

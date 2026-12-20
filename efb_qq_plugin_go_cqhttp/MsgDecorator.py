@@ -20,6 +20,7 @@ from .Utils import (
     download_voice,
     download_file_with_limit,
     DownloadTooLargeError,
+    image_md5,
     retry_qq_image,
 )
 
@@ -62,6 +63,37 @@ class QQMsgProcessor:
     def __init__(self, instance: "GoCQHttp"):
         self.inst = instance
 
+    async def _image_data_with_message(self, data):
+        """Complete an image element with get_msg when the event only has a gchatpic_new URL.
+
+        The QQ event for a group image often carries gchatpic_new/0/0-0-<MD5> and no fileid,
+        while recipe B2 needs the numeric fileid that get_msg returns for the same message.
+        """
+        message_id = data.get("_message_id")
+        if not message_id:
+            return data
+        try:
+            message = await self.inst.coolq_api_query("get_msg", message_id=message_id)
+        except Exception as e:
+            self.logger.debug("get_msg for image retry failed: %s", e)
+            return data
+        elements = message.get("message") if isinstance(message, dict) else None
+        if not isinstance(elements, list):
+            return data
+        wanted_md5 = image_md5(data.get("url", ""), data.get("file"))
+        for element in elements:
+            if not isinstance(element, dict) or element.get("type") != "image":
+                continue
+            candidate = element.get("data") or {}
+            same_file = candidate.get("file") and candidate.get("file") == data.get("file")
+            same_md5 = wanted_md5 and image_md5(candidate.get("url", ""), candidate.get("file")) == wanted_md5
+            if same_file or same_md5:
+                merged = dict(data)
+                merged.update(candidate)
+                merged["_message_id"] = message_id
+                return merged
+        return data
+
     async def qq_image_wrapper(self, data, chat: Chat = None):
         efb_msg = Message()
         if "url" not in data:
@@ -92,9 +124,10 @@ class QQMsgProcessor:
         if efb_file is None:
             # The stored URL failed: retry once with recipe A (fresh rkey) or B2 (gid + MD5).
             try:
+                retry_data = await self._image_data_with_message(data)
                 efb_file = await retry_qq_image(
-                    data.get("url", ""),
-                    data.get("file"),
+                    retry_data.get("url", ""),
+                    retry_data.get("file"),
                     getattr(chat, "uid", None),
                     max_bytes=getattr(self.inst, "file_size_limit_bytes", None),
                 )
