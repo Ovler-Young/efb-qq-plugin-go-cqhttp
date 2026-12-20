@@ -52,7 +52,9 @@ from .Utils import (
     download_user_avatar,
     process_quote_text,
     qq_emoji_list,
+    set_rkey_fetcher,
     strf_time,
+    without_rkey,
     DownloadTooLargeError,
 )
 
@@ -128,6 +130,8 @@ class GoCQHttp(BaseClient):
             access_token=self.client_config["access_token"],
             api_timeout_sec=self.coolq_api_timeout,
         )
+        # An image URL whose rkey expired is retried with a fresh key from /get_rkey.
+        set_rkey_fetcher(self._fetch_rkeys)
         self.channel = channel
         self.chat_manager = ChatManager(channel)
 
@@ -1248,6 +1252,10 @@ class GoCQHttp(BaseClient):
         else:
             return res
 
+    async def _fetch_rkeys(self):
+        """Return the QQ client's /get_rkey payload."""
+        return await self.coolq_api_query("get_rkey")
+
     async def check_running_status(self):
         res = await self._coolq_api_wrapper("get_status")
         if res["good"] or res["online"]:
@@ -1602,7 +1610,7 @@ class GoCQHttp(BaseClient):
             )
             return
         except Exception as e:
-            self.logger.warning(f"Failed to download file from {download_url}: {e}")
+            self.logger.warning(f"Failed to download file from {without_rkey(download_url)}: {without_rkey(e)}")
             await self._send_placeholder_file_message(
                 context=context,
                 download_url=download_url,

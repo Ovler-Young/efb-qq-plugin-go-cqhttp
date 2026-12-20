@@ -1,12 +1,14 @@
 import asyncio
+import hashlib
 import json
 import logging
 import re
 import tempfile
 import time
 import urllib.parse
+from collections.abc import Awaitable, Callable
 from pathlib import Path
-from typing import IO, Dict, Optional, Union
+from typing import IO, Any, Dict, Optional, Union
 
 import httpx
 import pilk
@@ -919,6 +921,12 @@ _FRESH_RKEY_MAX_AGE = 50 * 60
 _FRESH_RKEY_WAIT = 15.0
 _RKEY_PARAM = re.compile(r"(?<=[?&])rkey=([^&]*)")
 _fresh_rkey: Optional[tuple[str, float]] = None
+_RKEY_IN_TEXT = re.compile(r"([?&])rkey=[^&\s'\"]*(&?)")
+
+
+def without_rkey(text: object) -> str:
+    """Drop rkey parameters from a URL or message, so keys never reach the logs."""
+    return _RKEY_IN_TEXT.sub(lambda match: match.group(1) if match.group(2) else "", str(text))
 
 
 def _rkey_of_1407_url(url: str) -> Optional[str]:
@@ -935,22 +943,108 @@ def _remember_rkey(url: str) -> None:
         _fresh_rkey = (rkey, time.monotonic())
 
 
-async def _fresh_rkey_for(url: str) -> Optional[str]:
-    """Return a remembered rkey that differs from the URL's own and is young enough to still work.
-
-    With nothing usable remembered (e.g. right after a restart), wait a bounded time for a good 1407
-    download to provide one.
-    """
+def _remembered_rkey_for(url: str) -> Optional[str]:
+    """Return a remembered rkey that differs from the URL's own and is young enough to still work."""
     own = _rkey_of_1407_url(url)
     if own is None:
         return None
+    if _fresh_rkey and time.monotonic() - _fresh_rkey[1] < _FRESH_RKEY_MAX_AGE:
+        return _fresh_rkey[0] if _fresh_rkey[0] != own else None
+    return None
+
+
+async def _fresh_rkey_for(url: str) -> Optional[str]:
+    """Wait a bounded time for a good 1407 download to provide a remembered rkey.
+
+    Used when the QQ client has no /get_rkey endpoint.
+    """
+    if _rkey_of_1407_url(url) is None:
+        return None
     deadline = time.monotonic() + _FRESH_RKEY_WAIT
     while True:
-        if _fresh_rkey and time.monotonic() - _fresh_rkey[1] < _FRESH_RKEY_MAX_AGE:
-            return _fresh_rkey[0] if _fresh_rkey[0] != own else None
+        remembered = _remembered_rkey_for(url)
+        if remembered:
+            return remembered
         if time.monotonic() >= deadline:
             return None
         await asyncio.sleep(0.5)
+
+
+# Fresh rkeys from the QQ client's /get_rkey, by rkey type (20 for group images, 10 for private ones).
+# The client caches its own keys and hands each out until 5 minutes before it expires, so keeping a key
+# here for at most 5 minutes means it is never used after it has expired.
+_RKEY_TYPES = {1407: 20, 1406: 10}
+_RKEY_MAX_AGE = 5 * 60
+_RKEY_FETCH_TIMEOUT = 10.0
+_rkey_fetcher: Optional[Callable[[], Awaitable[Any]]] = None
+_rkey_cache: dict[int, tuple[str, float]] = {}
+_rkey_fetch_lock: Optional[asyncio.Lock] = None
+
+
+def set_rkey_fetcher(fetcher: Optional[Callable[[], Awaitable[Any]]]) -> None:
+    """Install the coroutine that returns the QQ client's /get_rkey payload."""
+    global _rkey_fetcher
+    _rkey_fetcher = fetcher
+
+
+def _rkey_records(payload: Any) -> dict[int, str]:
+    """Read {type: rkey} from /get_rkey's envelope, its data list, or a bare list."""
+    if isinstance(payload, dict):
+        payload = payload.get("data")
+    if isinstance(payload, dict):
+        payload = [payload]
+    if not isinstance(payload, (list, tuple)):
+        return {}
+    records: dict[int, str] = {}
+    for record in payload:
+        if not isinstance(record, dict):
+            continue
+        try:
+            key_type = int(record.get("type"))
+        except (TypeError, ValueError):
+            continue
+        rkey = record.get("rkey")
+        if rkey:
+            records[key_type] = str(rkey)
+    return records
+
+
+async def get_fresh_rkey(appid: Optional[int], max_age: float = _RKEY_MAX_AGE) -> Optional[str]:
+    """Return a cached rkey of the type <appid> uses, fetching both types at most once per max_age."""
+    global _rkey_fetch_lock
+    key_type = _RKEY_TYPES.get(appid)  # type: ignore[arg-type]
+    if key_type is None:
+        return None
+    cached = _rkey_cache.get(key_type)
+    if cached and time.monotonic() - cached[1] < max_age:
+        return cached[0]
+    fetcher = _rkey_fetcher
+    if fetcher is None:
+        return None
+    if _rkey_fetch_lock is None:
+        _rkey_fetch_lock = asyncio.Lock()
+    async with _rkey_fetch_lock:
+        cached = _rkey_cache.get(key_type)
+        if cached and time.monotonic() - cached[1] < max_age:
+            return cached[0]
+        try:
+            payload = await asyncio.wait_for(fetcher(), timeout=_RKEY_FETCH_TIMEOUT)
+        except Exception as e:
+            logger.warning("Could not fetch a fresh rkey: %s", e)
+            return None
+        records = _rkey_records(payload)
+        stamp = time.monotonic()
+        for record_type, rkey in records.items():
+            _rkey_cache[record_type] = (rkey, stamp)
+        return records.get(key_type)
+
+
+def _appid_of(url: str) -> Optional[int]:
+    values = urllib.parse.parse_qs(urllib.parse.urlparse(url).query).get("appid")
+    try:
+        return int(values[0]) if values else None
+    except (TypeError, ValueError):
+        return None
 
 
 async def async_get_file_with_limit(
@@ -968,8 +1062,9 @@ async def async_get_file_with_limit(
     Retry strategy:
     HTTPS /download links with a supplied IP try that CDN node first, then the hostname.
     Other links try the normalized URL first, then the original. A 400 can trigger an
-    alternative appid attempt (1406 <-> 1407). A first-attempt 400 on a 1407 URL is also tried once
-    with a fresh rkey; that retry (`_single`) is one GET and does not retry on failure.
+    alternative appid attempt (1406 <-> 1407). A first-attempt 400 on a URL with an rkey is also tried once
+    with a fresh rkey (from /get_rkey, else from a recent good 1407 download); that retry (`_single`) is one
+    GET and does not retry on failure.
     """
     use_cdn_ip = bool(re.match(r"https://(?:\d+\.){3}\d+(?::\d+)?/download(?:\?|$)", url))
     retry_url = url
@@ -982,7 +1077,7 @@ async def async_get_file_with_limit(
 
     temp_file = tempfile.NamedTemporaryFile()
     if errcount > 2:
-        logger.error(f"Max retries exceeded for {url}")
+        logger.error(f"Max retries exceeded for {without_rkey(url)}")
         temp_file.close()
         raise httpx.HTTPError("Max retries exceeded")
     try:
@@ -1020,9 +1115,21 @@ async def async_get_file_with_limit(
             temp_file.close()
             raise
         if e.response.status_code == 400:
-            fresh_rkey = await _fresh_rkey_for(url) if errcount == 0 else None
+            fresh_rkey = None
+            own_rkey = _RKEY_PARAM.search(url)
+            if errcount == 0 and own_rkey:
+                fresh_rkey = await get_fresh_rkey(_appid_of(url))
+                if not fresh_rkey:
+                    # Without /get_rkey, wait for a good 1407 download; with it, never block.
+                    if _rkey_fetcher is None:
+                        fresh_rkey = await _fresh_rkey_for(url)
+                    else:
+                        fresh_rkey = _remembered_rkey_for(url)
+                if fresh_rkey == own_rkey.group(1):
+                    # The URL already carries the current key, so the 400 has another cause.
+                    fresh_rkey = None
             if fresh_rkey:
-                logger.warning(f"Retrying {url} with a fresh rkey.")
+                logger.warning(f"Retrying {without_rkey(url)} with a fresh rkey.")
                 try:
                     temp_file.close()
                     return await async_get_file_with_limit(
@@ -1035,8 +1142,8 @@ async def async_get_file_with_limit(
                 except DownloadTooLargeError:
                     raise
                 except Exception as retry_error:
-                    logger.error(f"Failed to download image with fresh rkey: {retry_error}")
-            logger.warning(f"Appid mismatch for {url}, attempting retry with alternative appid.")
+                    logger.error(f"Failed to download image with fresh rkey: {without_rkey(retry_error)}")
+            logger.warning(f"Appid mismatch for {without_rkey(url)}, attempting retry with alternative appid.")
             # Extract appid from the URL
             parsed_url = urllib.parse.urlparse(url)
             query_params = urllib.parse.parse_qs(parsed_url.query)
@@ -1067,7 +1174,7 @@ async def async_get_file_with_limit(
                     )
                     return temp_file
                 except Exception as e:
-                    logger.error(f"Failed to download image with alternative appid: {e}")
+                    logger.error(f"Failed to download image with alternative appid: {without_rkey(e)}")
         # For other HTTP errors, fall through to retry logic below
         temp_file.close()
         temp_file = await async_get_file_with_limit(
@@ -1080,7 +1187,7 @@ async def async_get_file_with_limit(
         if _single:
             temp_file.close()
             raise
-        logger.error(f"Unexpected error for {url}: {e}")
+        logger.error(f"Unexpected error for {without_rkey(url)}: {without_rkey(e)}")
         temp_file.close()
         # Retry with incremented error count
         temp_file = await async_get_file_with_limit(
@@ -1090,6 +1197,53 @@ async def async_get_file_with_limit(
             _normalize=_normalize and retry_url == url,
         )
     return temp_file
+
+
+_IMAGE_FILE_MD5 = re.compile(r"([0-9A-Fa-f]{32})\.image", re.IGNORECASE)
+_GCHATPIC_MD5 = re.compile(r"/gchatpic_new/[^/]+/[^/]*-([0-9A-Fa-f]{32})/")
+
+
+def image_md5(url: str, file_name: Optional[str] = None) -> Optional[str]:
+    """The image MD5 from an <md5>.image file name, else from a gchatpic_new URL path."""
+    match = _IMAGE_FILE_MD5.fullmatch(file_name or "") or _GCHATPIC_MD5.search(url or "")
+    return match.group(1).upper() if match else None
+
+
+def _file_md5(file_obj: IO) -> str:
+    digest = hashlib.md5()
+    file_obj.seek(0)
+    for chunk in iter(lambda: file_obj.read(1024 * 1024), b""):
+        digest.update(chunk)
+    file_obj.seek(0)
+    return digest.hexdigest().upper()
+
+
+async def retry_image_by_md5(
+    url: str, file_name: Optional[str] = None, max_bytes: Optional[int] = None
+) -> Optional[IO]:
+    """Try a failed image once more at gchatpic_new/0/0-0-<MD5>, which needs only the image MD5.
+
+    Older group images whose own URL answers 400 (download?appid=1407&fileid=<number>) still download there.
+    Returns the file only when its MD5 matches, else None so the caller keeps its failure text.
+    Raises DownloadTooLargeError when the image is over max_bytes.
+    """
+    md5 = image_md5(url, file_name)
+    if md5 is None or f"/GCHATPIC_NEW/0/0-0-{md5}/" in url.upper():
+        return None
+    md5_url = f"https://gchat.qpic.cn/gchatpic_new/0/0-0-{md5}/0?term=2"
+    try:
+        file_obj = await async_get_file_with_limit(md5_url, max_bytes=max_bytes, _normalize=False, _single=True)
+    except DownloadTooLargeError:
+        raise
+    except Exception as e:
+        logger.warning("Image retry by MD5 failed for %s: %s", md5_url, e)
+        return None
+    if await asyncio.to_thread(_file_md5, file_obj) == md5:
+        logger.info("Recovered image by MD5: %s", md5_url)
+        return file_obj
+    logger.warning("Image retry by MD5 returned a different file: %s", md5_url)
+    file_obj.close()
+    return None
 
 
 def sync_get_file(url: str) -> IO:
@@ -1122,8 +1276,8 @@ async def cq_get_image(image_link: str, max_bytes: Optional[int] = None) -> Opti
         raise
     except Exception as e:
         logger.warning("File download failed.")
-        logger.warning(str(e))
-        logger.warning(f"URL: {image_link}")
+        logger.warning(without_rkey(e))
+        logger.warning(f"URL: {without_rkey(image_link)}")
         return None
 
 
@@ -1197,7 +1351,7 @@ async def download_file(download_url: str) -> Union[IO, str]:
     try:
         return await async_get_file(download_url)
     except Exception as e:
-        logger.warning("Error occurs when downloading files: " + str(e))
+        logger.warning("Error occurs when downloading files: " + without_rkey(e))
         return "Error occurs when downloading files: " + str(e)
 
 
@@ -1257,7 +1411,7 @@ async def download_voice(voice_url: str):
             origin_file.close()
         if audio_file:
             audio_file.close()
-        logger.warning("Error occurs when downloading files: " + str(e))
+        logger.warning("Error occurs when downloading files: " + without_rkey(e))
         raise
     return audio_file
 

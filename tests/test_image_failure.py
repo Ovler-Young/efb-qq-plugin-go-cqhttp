@@ -15,7 +15,10 @@ class ImageDownloadFailureTest(unittest.IsolatedAsyncioTestCase):
         self.processor = QQMsgProcessor(self.client)
 
     async def wrap(self, data):
-        with patch("efb_qq_plugin_go_cqhttp.MsgDecorator.cq_get_image", return_value=None):
+        with (
+            patch("efb_qq_plugin_go_cqhttp.MsgDecorator.cq_get_image", return_value=None),
+            patch("efb_qq_plugin_go_cqhttp.MsgDecorator.retry_image_by_md5", return_value=None),
+        ):
             (message,) = await self.processor.qq_image_wrapper(data)
         return message
 
