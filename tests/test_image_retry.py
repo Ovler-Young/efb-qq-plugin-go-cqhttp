@@ -2,6 +2,7 @@ import base64
 import hashlib
 import tempfile
 import unittest
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
@@ -11,6 +12,7 @@ from ehforwarderbot import MsgType
 
 from efb_qq_plugin_go_cqhttp import Utils
 from efb_qq_plugin_go_cqhttp.MsgDecorator import QQMsgProcessor
+from efb_qq_plugin_go_cqhttp.image_cache import ImageCacheIndex
 
 
 def fileid_with_sha1(sha1_hex: str) -> str:
@@ -303,3 +305,49 @@ class ImageWrapperTest(unittest.IsolatedAsyncioTestCase):
             )
 
         self.assertIn("[Image download failed", message.text)
+
+
+class CacheHitTest(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name) / "cache"
+        self.root.mkdir()
+        self.body = b"\xff\xd8\xff" + b"cached image"
+        self.md5 = hashlib.md5(self.body).hexdigest()
+        (self.root / "arbitrary.cache").write_bytes(self.body)
+        self.index = ImageCacheIndex(
+            Path(self.tmp.name) / "index.sqlite3",
+            roots=(str(self.root),),
+            seed_tsv=None,
+            refresh_seconds=999,
+        )
+        self.index.scan()
+        Utils._reset_image_cache()
+
+    def tearDown(self):
+        Utils._reset_image_cache()
+        self.tmp.cleanup()
+
+    async def test_retry_returns_a_cache_hit_without_network(self):
+        Utils.set_image_cache(self.index)
+        with patch.object(Utils, "async_get_file_with_limit", side_effect=AssertionError("network used")):
+            handle = await Utils.retry_qq_image(
+                "https://gchat.qpic.cn&rkey=OLD", self.md5 + ".image", "group_905955207"
+            )
+
+        self.assertIsNotNone(handle)
+        self.assertEqual(handle.read(), self.body)
+        handle.close()
+
+    async def test_wrapper_checks_the_cache_before_the_original_url(self):
+        Utils.set_image_cache(self.index)
+        processor = QQMsgProcessor(SimpleNamespace(file_size_limit_bytes=1024 * 1024))
+        with patch("efb_qq_plugin_go_cqhttp.MsgDecorator.cq_get_image", side_effect=AssertionError("network used")):
+            (message,) = await processor.qq_image_wrapper(
+                {"url": "https://gchat.qpic.cn&rkey=OLD", "file": self.md5 + ".image"},
+                SimpleNamespace(uid="group_905955207"),
+            )
+
+        self.assertEqual(message.type, MsgType.Image)
+        self.assertEqual(message.file.read(), self.body)
+        message.file.close()

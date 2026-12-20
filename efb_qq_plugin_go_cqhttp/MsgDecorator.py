@@ -20,6 +20,7 @@ from .Utils import (
     download_voice,
     download_file_with_limit,
     DownloadTooLargeError,
+    cached_image,
     image_md5,
     retry_qq_image,
 )
@@ -122,18 +123,23 @@ class QQMsgProcessor:
             )
             efb_msg.text = "Send a flash picture."
 
-        try:
-            limit = getattr(self.inst, "file_size_limit_bytes", None)
-            efb_file = await cq_get_image(data["url"], max_bytes=limit) if limit else await cq_get_image(data["url"])
-        except DownloadTooLargeError:
-            # Over-limit: return a File-type message with link in text, no file
-            placeholder = Message()
-            placeholder.type = MsgType.Text
-            placeholder.filename = data.get("file") or "image"
-            limit = getattr(self.inst, "file_size_limit_bytes", 0)
-            mb = int(limit / (1024 * 1024)) if limit else 0
-            placeholder.text = f"[Image exceeds size limit ({mb} MB). Not auto-downloaded]\n{data.get('url','')}"
-            return [placeholder]
+        limit = getattr(self.inst, "file_size_limit_bytes", None)
+        # A local cache hit is already the exact object (content MD5 checked), so try it first.
+        efb_file = await cached_image(data.get("url", ""), data.get("file"), max_bytes=limit)
+        if efb_file is None:
+            try:
+                efb_file = (
+                    await cq_get_image(data["url"], max_bytes=limit) if limit else await cq_get_image(data["url"])
+                )
+            except DownloadTooLargeError:
+                # Over-limit: return a File-type message with link in text, no file
+                placeholder = Message()
+                placeholder.type = MsgType.Text
+                placeholder.filename = data.get("file") or "image"
+                limit = getattr(self.inst, "file_size_limit_bytes", 0)
+                mb = int(limit / (1024 * 1024)) if limit else 0
+                placeholder.text = f"[Image exceeds size limit ({mb} MB). Not auto-downloaded]\n{data.get('url','')}"
+                return [placeholder]
 
         if efb_file is None:
             # The stored URL failed: retry once with recipe A (fresh rkey) or B2 (gid + MD5).

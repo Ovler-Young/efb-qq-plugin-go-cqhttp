@@ -42,6 +42,7 @@ from .Exceptions import (
     CoolQOfflineException,
 )
 from .MsgDecorator import QQMsgProcessor
+from .image_cache import ImageCacheIndex
 from .Utils import (
     load_qq_face_map,
     qq_face_names,
@@ -53,6 +54,7 @@ from .Utils import (
     process_quote_text,
     qq_emoji_list,
     set_rkey_fetcher,
+    set_image_cache,
     strf_time,
     DownloadTooLargeError,
 )
@@ -133,6 +135,18 @@ class GoCQHttp(BaseClient):
         set_rkey_fetcher(self._fetch_rkeys)
         self.channel = channel
         self.chat_manager = ChatManager(channel)
+
+        # Content-MD5 index of local QQ image files; the first build runs in a daemon thread.
+        self.image_cache: Optional[ImageCacheIndex] = None
+        try:
+            cache_dir = get_data_path(self.channel.channel_id) / "image_cache"
+            self.image_cache = ImageCacheIndex(cache_dir / "index.sqlite3")
+            if self.image_cache.has_roots():
+                self.image_cache.start()
+                set_image_cache(self.image_cache)
+        except Exception:
+            self.logger.exception("Local image cache index could not be started")
+            self.image_cache = None
 
         self.is_connected = False
         self.is_logged_in = False

@@ -989,6 +989,20 @@ _rkey_fetcher: Optional[Callable[[], Awaitable[Any]]] = None
 _rkey_cache: Dict[int, Tuple[str, float]] = {}
 _rkey_fetch_lock: Optional[asyncio.Lock] = None
 
+# Optional local content-MD5 index (efb_qq_plugin_go_cqhttp.image_cache).
+_image_cache: Optional[Any] = None
+
+
+def set_image_cache(index: Optional[Any]) -> None:
+    """Install the local image cache index used before and after network retries."""
+    global _image_cache
+    _image_cache = index
+
+
+def _reset_image_cache() -> None:
+    global _image_cache
+    _image_cache = None
+
 
 def set_rkey_fetcher(fetcher: Optional[Callable[[], Awaitable[Any]]]) -> None:
     """Install the coroutine that returns go-cqhttp's /get_rkey payload."""
@@ -1192,6 +1206,25 @@ def _digest_of(file_obj: IO, algorithm: str) -> str:
     return digest.hexdigest()
 
 
+async def cached_image(url: str, file_name: Optional[str] = None, max_bytes: Optional[int] = None) -> Optional[IO]:
+    """Return a local file whose content MD5 matches the image key, if indexed."""
+    return await cached_image_by_md5(image_md5(url, file_name), max_bytes=max_bytes)
+
+
+async def cached_image_by_md5(md5: Optional[str], max_bytes: Optional[int] = None) -> Optional[IO]:
+    index = _image_cache
+    if not index or not md5:
+        return None
+    try:
+        file_obj = await asyncio.to_thread(index.read, md5, max_bytes)
+    except Exception as e:
+        logger.warning("Local image cache lookup failed for %s: %s", md5, e)
+        return None
+    if file_obj is not None:
+        logger.info("Recovered image from local cache: %s", md5)
+    return file_obj
+
+
 async def _verified(file_obj: IO, sha1: Optional[str] = None, md5: Optional[str] = None) -> bool:
     """Reject HTML error pages and mismatched bodies; MD5 wins when known."""
     head = file_obj.read(16)
@@ -1216,6 +1249,10 @@ async def retry_qq_image(
     Returns an open temporary file, or None so the caller keeps its existing failure text.
     """
     candidates: list = []
+    md5 = image_md5(url, file_name)
+    cached = await cached_image_by_md5(md5, max_bytes=max_bytes)
+    if cached is not None:
+        return cached
     appid = _appid_of(url or "")
     chat_group = group_id_of(chat_uid)
     if appid is None and chat_uid and str(chat_uid).startswith("group"):
@@ -1225,7 +1262,6 @@ async def retry_qq_image(
         rkey = await get_fresh_rkey(appid)
         if rkey:
             candidates.append(("A", build_download_url(appid, fileid, rkey), _fileid_field2_sha1(fileid), None))
-    md5 = image_md5(url, file_name)
     b2 = build_gchatpic_url(chat_group, md5, numeric_fileid_of(url or ""))
     if b2:
         candidates.append(("B2", b2, None, md5))
