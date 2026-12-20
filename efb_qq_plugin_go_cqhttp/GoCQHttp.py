@@ -881,10 +881,11 @@ class GoCQHttp(BaseClient):
             # exits: when the grace period ends, the server cancels them and replies 500.
             config.graceful_timeout = 3600
 
+            self.coolq_bot.server_app.before_request(self._hold_request_on_exit)
+
             # Gracefully shutdown the Quard app `coolq_bot.server_app`
             # See https://hypercorn.readthedocs.io/en/latest/how_to_guides/api_usage.html#graceful-shutdown
             self.loop.create_task(serve(self.coolq_bot.server_app, config, shutdown_trigger=self.shutdown_event.wait))
-            self.coolq_bot.server_app.before_request(self._hold_request_on_exit)
             self.loop.create_task(self._close_listener_on_exit())
             self.loop.create_task(self.check_status_periodically())
             self.loop.create_task(self.update_contacts_periodically())
@@ -1755,8 +1756,8 @@ class GoCQHttp(BaseClient):
         """
 
         self.logger.debug("Gracefully stopping QQ Slave")
-        self.shutdown_event.set()
-        self.loop.stop()
+        self.loop.call_soon_threadsafe(self.shutdown_event.set)
+        self.loop.call_soon_threadsafe(self.loop.stop)
         self.t.join()
 
     def _apply_message_sent_patch(self):

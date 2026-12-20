@@ -80,6 +80,6 @@ class HoldRequestOnExitTest(unittest.IsolatedAsyncioTestCase):
         client.shutdown_event.set()
         writer.write(request)
         with self.assertRaises(asyncio.TimeoutError):
-            await asyncio.wait_for(reader.read(1), 1.5)
+            await asyncio.wait_for(reader.read(1), 3.5)
 
         server.cancel()
