@@ -1146,19 +1146,27 @@ def with_fresh_rkey(url: str, rkey: str) -> str:
 
 
 def image_md5(url: Optional[str], file_name: Optional[str] = None) -> Optional[str]:
-    """Find the image MD5 in <md5>.image, or in a gchatpic_new path.
+    """Find the image MD5 in <md5>.image, a gchatpic_new path, or a file= parameter.
 
-    A go-cqhttp cache path (data/cache/<32 hex>.cache) is a local key, not the image MD5;
-    using it builds a gchatpic_new URL that answers 404, so only .image names count.
+    A go-cqhttp cache path (data/cache/<32 hex>.cache) is a local key, not the image MD5.
+    Do not scan the whole URL either: a base64 fileid can contain a run that looks like
+    32 hex characters, and a wrong key would build a 404 URL or query the cache wrongly.
     """
     if file_name and file_name.lower().endswith(".image"):
         match = _HEX32.search(file_name)
         if match:
             return match.group(1).lower()
-    if url:
-        match = _HEX32.search(url)
-        if match:
-            return match.group(1).lower()
+    if not url:
+        return None
+    parsed = urllib.parse.urlparse(url)
+    match = re.search(r"/gchatpic_new/[^/]+/[^/]*-([0-9A-Fa-f]{32})(?:/|$)", parsed.path)
+    if match:
+        return match.group(1).lower()
+    for key in ("file", "md5", "md5hex"):
+        for value in urllib.parse.parse_qs(parsed.query).get(key, []):
+            match = _HEX32.search(value)
+            if match:
+                return match.group(1).lower()
     return None
 
 

@@ -68,6 +68,17 @@ class UrlRecipeTest(unittest.TestCase):
         url = "https://gchat.qpic.cn/gchatpic_new/0/1-0-" + "A" * 32 + "/0?term=2"
         self.assertEqual(Utils.image_md5(url, "b" * 32 + ".image"), "b" * 32)
 
+    def test_base64_fileid_is_not_scanned_for_an_md5(self):
+        url = (
+            "https://gchat.qpic.cn/download?appid=1407&fileid=EhShwYAuqcDd95s0UR5DYcz9sDuE8xjQ"
+            "-Ckg_wooosbZ9ObhmAMyBHByb2RQgL2jAVoQLmI&rkey=CAI&spec=0"
+        )
+        self.assertIsNone(Utils.image_md5(url, "data/cache/" + "d" * 32 + ".cache"))
+        self.assertEqual(
+            Utils.image_md5("https://gchat.qpic.cn/download?file=ABCDEF0123456789ABCDEF0123456789.image"),
+            "abcdef0123456789abcdef0123456789",
+        )
+
     def test_cache_file_name_is_not_mistaken_for_the_image_md5(self):
         url = "https://gchat.qpic.cn/gchatpic_new/0/0-0-" + "A" * 32 + "/0?term=2"
         self.assertEqual(Utils.image_md5(url, "data/cache/" + "b" * 32 + ".cache"), "a" * 32)
