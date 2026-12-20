@@ -50,6 +50,7 @@ from .Utils import (
     download_file_with_limit,
     download_group_avatar,
     download_user_avatar,
+    image_cq_codes_to_placeholder,
     process_quote_text,
     qq_emoji_list,
     set_rkey_fetcher,
@@ -273,8 +274,9 @@ class GoCQHttp(BaseClient):
                         # 如果 msg_data 中有 'qq' 字段，直接使用
                         context["reply_sender_id"] = msg_data["qq"]
                         ref_user = await self.get_user_info(msg_data["qq"])
+                        quoted_text = image_cq_codes_to_placeholder(str(msg_data.get("text", msg_data)))
                         main_text = (
-                            f'「{ref_user["remark"]}（{ref_user["nickname"]}）：{msg_data.get("text", msg_data)}」\n'
+                            f'「{ref_user["remark"]}（{ref_user["nickname"]}）：{quoted_text}」\n'
                             "- - - - - - - - - - - - - - -\n"
                         )
                     else:
@@ -294,8 +296,7 @@ class GoCQHttp(BaseClient):
                                 if seg["type"] == "text" and "data" in seg and "text" in seg["data"]
                             ]
                             original_text = "".join(text_segments)
-                        if not original_text:
-                            original_text = ""
+                        original_text = image_cq_codes_to_placeholder(original_text or "")
                         main_text = (
                             f'「{ref_user["remark"]}（{ref_user["nickname"]}）：{original_text}」\n'
                             "- - - - - - - - - - - - - - -\n"
