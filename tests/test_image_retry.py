@@ -261,6 +261,39 @@ class ImageWrapperTest(unittest.IsolatedAsyncioTestCase):
         self.inst.coolq_api_query.assert_awaited_once_with("get_msg", message_id=42)
         self.assertIn("fileid=2879596660", retry.await_args.args[0])
 
+    async def test_get_msg_index_fallback_finds_the_base64_fileid(self):
+        self.inst.coolq_api_query = AsyncMock(
+            return_value={
+                "message": [
+                    {
+                        "type": "image",
+                        "data": {
+                            "file": "data/cache/one.cache",
+                            "url": "https://gchat.qpic.cn/download?appid=1407&fileid=EhRVFILEID&rkey=OLD&spec=0",
+                        },
+                    }
+                ]
+            }
+        )
+        data = {"url": "https://gchat.qpic.cn&rkey=OLD&spec=0", "file": "data/cache/two.cache", "_message_id": 7}
+        enriched = await self.processor._image_data_with_message(data)
+
+        self.assertIn("fileid=EhRVFILEID", enriched["url"])
+
+    async def test_get_msg_picks_the_image_at_the_event_position(self):
+        self.inst.coolq_api_query = AsyncMock(
+            return_value={
+                "message": [
+                    {"type": "image", "data": {"file": "a.image", "url": "https://gchat.qpic.cn/download?fileid=ONE"}},
+                    {"type": "image", "data": {"file": "b.image", "url": "https://gchat.qpic.cn/download?fileid=TWO"}},
+                ]
+            }
+        )
+        data = {"url": "https://gchat.qpic.cn&rkey=OLD", "file": "data/cache/x.cache", "_message_id": 8, "_image_index": 1}
+        enriched = await self.processor._image_data_with_message(data)
+
+        self.assertIn("fileid=TWO", enriched["url"])
+
     async def test_failure_text_is_kept_when_every_recipe_fails(self):
         with patch("efb_qq_plugin_go_cqhttp.MsgDecorator.cq_get_image", return_value=None), patch(
             "efb_qq_plugin_go_cqhttp.MsgDecorator.retry_qq_image", new=AsyncMock(return_value=None)

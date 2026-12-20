@@ -80,19 +80,33 @@ class QQMsgProcessor:
         elements = message.get("message") if isinstance(message, dict) else None
         if not isinstance(elements, list):
             return data
+        candidates = [
+            element.get("data") or {}
+            for element in elements
+            if isinstance(element, dict) and element.get("type") == "image"
+        ]
         wanted_md5 = image_md5(data.get("url", ""), data.get("file"))
-        for element in elements:
-            if not isinstance(element, dict) or element.get("type") != "image":
-                continue
-            candidate = element.get("data") or {}
+        chosen = None
+        for candidate in candidates:
             same_file = candidate.get("file") and candidate.get("file") == data.get("file")
             same_md5 = wanted_md5 and image_md5(candidate.get("url", ""), candidate.get("file")) == wanted_md5
             if same_file or same_md5:
-                merged = dict(data)
-                merged.update(candidate)
-                merged["_message_id"] = message_id
-                return merged
-        return data
+                chosen = candidate
+                break
+        if chosen is None:
+            # The event's URL may have no MD5 at all (half URL plus a cache file); fall back to
+            # the position of the image in this message, which message_elements_wrapper records.
+            index = data.get("_image_index")
+            if isinstance(index, int) and 0 <= index < len(candidates):
+                chosen = candidates[index]
+            elif len(candidates) == 1:
+                chosen = candidates[0]
+        if chosen is None:
+            return data
+        merged = dict(data)
+        merged.update(chosen)
+        merged["_message_id"] = message_id
+        return merged
 
     async def qq_image_wrapper(self, data, chat: Chat = None):
         efb_msg = Message()

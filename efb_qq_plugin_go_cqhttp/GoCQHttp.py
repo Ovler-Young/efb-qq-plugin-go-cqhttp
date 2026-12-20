@@ -345,7 +345,14 @@ class GoCQHttp(BaseClient):
             emoji_list: List[Tuple[int, int, str]] = []
             context["contains_reply"] = any(element.get("type") == "reply" for element in msg_elements)
             context.pop("reply_sender_id", None)
+            image_index = 0
             for msg_element in msg_elements:
+                if msg_element.get("type") == "image":
+                    # Which image of this message it is, for get_msg enrichment in qq_image_wrapper.
+                    msg_element = dict(msg_element)
+                    msg_element["data"] = dict(msg_element.get("data", {}))
+                    msg_element["data"]["_image_index"] = image_index
+                    image_index += 1
                 sub_main_text, sub_messages, sub_at_list, sub_emoji_list = await message_element_wrapper(
                     context, msg_element, chat
                 )
