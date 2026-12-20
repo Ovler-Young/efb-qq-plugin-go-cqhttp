@@ -193,7 +193,8 @@ class GoCQHttp(BaseClient):
             For the different types of messages, the `data` field is different.
 
             + `text`: Just set `main_text` to the `msg_data["text"]
-            + `face`: Set `main_text` to the corresponding emoji
+            + `face`: Set `main_text` to the corresponding emoji; a big face (`type=sticker`) becomes a picture
+            + `mface`: market face as a picture, or `main_text` with its name when it cannot be had
             + `sface`: Set `main_text` to ❓
             + `at`: get the card name of the user in the group, and set `main_text` to `@card_name`
                     Store the dict ((startPosition, endPosition), chat) to `at_list`
@@ -210,11 +211,18 @@ class GoCQHttp(BaseClient):
             if msg_type == "text":
                 main_text = msg_data["text"]
             elif msg_type == "face":
-                qq_face = int(msg_data["id"])
-                if qq_face in qq_emoji_list:
-                    main_text = qq_emoji_list[qq_face]
-                else:
-                    main_text = "\u2753"  # ❓
+                if msg_data.get("type") == "sticker":
+                    messages.extend(await self.call_msg_decorator("sticker_face", msg_data, chat))
+                if not messages:
+                    qq_face = int(msg_data["id"])
+                    if qq_face in qq_emoji_list:
+                        main_text = qq_emoji_list[qq_face]
+                    else:
+                        main_text = "\u2753"  # ❓
+            elif msg_type == "mface":
+                messages.extend(await self.call_msg_decorator("mface", msg_data, chat))
+                if not messages:
+                    main_text = msg_data.get("summary") or "[Market face]"
             elif msg_type == "sface":
                 main_text = "\u2753"  # ❓
             elif msg_type == "at":

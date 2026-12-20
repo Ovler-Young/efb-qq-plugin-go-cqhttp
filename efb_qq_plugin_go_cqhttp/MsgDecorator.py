@@ -4,17 +4,47 @@ import html
 import json
 import logging
 import sys
+import tempfile
 from urllib.parse import parse_qs, urlparse
-from typing import TYPE_CHECKING
+from typing import IO, TYPE_CHECKING, Optional
 
 import magic
 from ehforwarderbot import Chat, Message, MsgType
 from ehforwarderbot.message import LinkAttribute, LocationAttribute, Substitutions
+from PIL import Image
 
 from .Utils import cq_get_image, download_file, download_voice, download_file_with_limit, DownloadTooLargeError
 
 if TYPE_CHECKING:
     from .GoCQHttp import GoCQHttp
+
+
+# Pictures of QQ's built-in faces (the animated APNG and the static PNG), mirrored from QQ's own assets.
+QFACE_ASSET_URL = "https://koishi.js.org/QFace/assets/qq_emoji/{id}/{kind}/{id}.png"
+
+
+def _apng_to_gif(path: str) -> Optional[IO]:
+    """Return a looping GIF with the frames of the animated PNG at `path`, or None if it is not animated."""
+    with Image.open(path) as apng:
+        frame_count = getattr(apng, "n_frames", 1)
+        if frame_count < 2:
+            return None
+        frames = []
+        durations = []
+        for index in range(frame_count):
+            apng.seek(index)
+            frames.append(apng.convert("RGBA"))
+            durations.append(apng.info.get("duration", 40))
+    gif = tempfile.NamedTemporaryFile()
+    try:
+        frames[0].save(
+            gif, format="GIF", save_all=True, append_images=frames[1:], duration=durations, loop=0, disposal=2
+        )
+        gif.seek(0)
+    except Exception:
+        gif.close()
+        raise
+    return gif
 
 
 class QQMsgProcessor:
@@ -80,6 +110,49 @@ class QQMsgProcessor:
         if "gif" in mime:
             efb_msg.type = MsgType.Animation
         return [efb_msg]
+
+    async def _qq_picture(self, url: str, name: str, chat: Chat = None) -> Optional[Message]:
+        """Download a picture through the image path; None unless it arrived as an Image or Animation."""
+        messages = await self.qq_image_wrapper({"url": url, "file": name}, chat)
+        if len(messages) != 1:
+            return None
+        picture = messages[0]
+        if picture.type in (MsgType.Image, MsgType.Animation) and str(picture.mime).startswith("image/"):
+            return picture
+        if picture.file:
+            picture.file.close()
+        return None
+
+    async def qq_mface_wrapper(self, data, chat: Chat = None):
+        """Market face as a picture; an empty list when it cannot be had (the caller keeps the text)."""
+        if not data.get("url"):
+            return []
+        picture = await self._qq_picture(data["url"], str(data.get("emoji_id", "mface")), chat)
+        return [picture] if picture else []
+
+    async def qq_sticker_face_wrapper(self, data, chat: Chat = None):
+        """Big face as an animation, or a picture when it has no animation; empty list when it cannot be had."""
+        face_id = int(data["id"])
+        for kind in ("apng", "png"):
+            picture = await self._qq_picture(QFACE_ASSET_URL.format(id=face_id, kind=kind), f"qface_{face_id}", chat)
+            if picture:
+                break
+        else:
+            return []
+        if picture.mime == "image/png":
+            try:
+                gif = await asyncio.to_thread(_apng_to_gif, picture.path)
+            except Exception:
+                self.logger.warning("Could not convert big face %s to a GIF", face_id, exc_info=True)
+                gif = None
+            if gif:
+                picture.file.close()
+                picture.file = gif
+                picture.path = gif.name
+                picture.mime = "image/gif"
+                picture.filename = f"qface_{face_id}.gif"
+                picture.type = MsgType.Animation
+        return [picture]
 
     async def qq_record_wrapper(self, data, _: Chat = None):  # Experimental!
         efb_msg = Message()
