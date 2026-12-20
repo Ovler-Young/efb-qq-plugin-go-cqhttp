@@ -28,7 +28,7 @@ from ehforwarderbot.exceptions import (
 from ehforwarderbot.message import MessageCommand, MessageCommands
 from ehforwarderbot.status import MessageRemoval
 from ehforwarderbot.types import ChatID, MessageID
-from ehforwarderbot.utils import extra
+from ehforwarderbot.utils import extra, get_data_path
 from hypercorn.asyncio import serve
 from hypercorn.config import Config as HyperConfig
 from PIL import Image
@@ -43,6 +43,8 @@ from .Exceptions import (
 )
 from .MsgDecorator import QQMsgProcessor
 from .Utils import (
+    load_qq_face_map,
+    qq_face_names,
     async_send_messages_to_master,
     coolq_text_encode,
     download_file_with_limit,
@@ -134,6 +136,7 @@ class GoCQHttp(BaseClient):
         self._friend_list_loaded = False
         self._group_list_loaded = False
         self.msg_decorator = QQMsgProcessor(instance=self)
+        self._qq_face_map: Optional[Dict[int, Dict[str, str]]] = None
 
         self.loop = asyncio.get_event_loop()
         self.shutdown_event = asyncio.Event()
@@ -186,14 +189,18 @@ class GoCQHttp(BaseClient):
 
         async def message_element_wrapper(
             context: Dict[str, Any], msg_element: Dict[str, Any], chat: Chat
-        ) -> Tuple[str, List[Message], List[Tuple[Tuple[int, int], Union[Chat, ChatMember]]]]:
+        ) -> Tuple[
+            str, List[Message], List[Tuple[Tuple[int, int], Union[Chat, ChatMember]]], List[Tuple[int, int, str]]
+        ]:
             """
             Handle a single `msg_element` from CoolQ.
 
             For the different types of messages, the `data` field is different.
 
             + `text`: Just set `main_text` to the `msg_data["text"]
-            + `face`: Set `main_text` to the corresponding emoji; a big face (`type=sticker`) becomes a picture
+            + `face`: Set `main_text` to the corresponding emoji; a big face (`type=sticker`) becomes a picture.
+                    A small face that has a Telegram custom emoji gets that sticker's own emoji as `main_text`
+                    and its range goes to `emoji_list`
             + `mface`: market face as a picture, or `main_text` with its name when it cannot be had
             + `sface`: Set `main_text` to ❓
             + `at`: get the card name of the user in the group, and set `main_text` to `@card_name`
@@ -208,6 +215,7 @@ class GoCQHttp(BaseClient):
             main_text: str = ""
             messages: List[Message] = []
             at_list: List[Tuple[Tuple[int, int], Union[Chat, ChatMember]]] = []
+            emoji_list: List[Tuple[int, int, str]] = []
             if msg_type == "text":
                 main_text = msg_data["text"]
             elif msg_type == "face":
@@ -215,10 +223,14 @@ class GoCQHttp(BaseClient):
                     messages.extend(await self.call_msg_decorator("sticker_face", msg_data, chat))
                 if not messages:
                     qq_face = int(msg_data["id"])
-                    if qq_face in qq_emoji_list:
+                    sticker = None if msg_data.get("type") == "sticker" else self.qq_face_map().get(qq_face)
+                    if sticker:
+                        main_text = sticker["emoji"]
+                        emoji_list.append((0, len(main_text), sticker["custom_emoji_id"]))
+                    elif qq_face in qq_emoji_list:
                         main_text = qq_emoji_list[qq_face]
                     else:
-                        main_text = "\u2753"  # ❓
+                        main_text = qq_face_names.get(qq_face, "\u2753")  # ❓
             elif msg_type == "mface":
                 messages.extend(await self.call_msg_decorator("mface", msg_data, chat))
                 if not messages:
@@ -304,18 +316,18 @@ class GoCQHttp(BaseClient):
                     footer_msg = {"data": {"text": "合并转发消息结束"}, "type": "text"}
                     fmt_forward_msgs.insert(0, header_msg)
                     fmt_forward_msgs.append(footer_msg)
-                    main_text, messages, _ = await message_elements_wrapper(context, fmt_forward_msgs, chat)
+                    main_text, messages, _, emoji_list = await message_elements_wrapper(context, fmt_forward_msgs, chat)
                 except Exception as e:
                     self.logger.warning(f"Failed to fetch forwarded message {msg_data.get('id')}: {e!r}")
-                    return "[合并转发消息无法获取]", [], []
-                return main_text, messages, []
+                    return "[合并转发消息无法获取]", [], [], []
+                return main_text, messages, [], emoji_list
             else:
                 messages.extend(await self.call_msg_decorator(msg_type, msg_data, chat))
-            return main_text, messages, at_list
+            return main_text, messages, at_list, emoji_list
 
         async def message_elements_wrapper(
             context: Dict[str, Any], msg_elements: List[Dict[str, Any]], chat: Chat
-        ) -> Tuple[str, List[Message], Dict[Tuple[int, int], Union[Chat, ChatMember]]]:
+        ) -> Tuple[str, List[Message], Dict[Tuple[int, int], Union[Chat, ChatMember]], List[Tuple[int, int, str]]]:
             """
             Iterate through `msg_elements` and call `message_element_wrapper` for each element.
             """
@@ -323,10 +335,13 @@ class GoCQHttp(BaseClient):
             messages: List[Message] = []
             main_text: str = ""
             at_dict: Dict[Tuple[int, int], Union[Chat, ChatMember]] = {}
+            emoji_list: List[Tuple[int, int, str]] = []
             context["contains_reply"] = any(element.get("type") == "reply" for element in msg_elements)
             context.pop("reply_sender_id", None)
             for msg_element in msg_elements:
-                sub_main_text, sub_messages, sub_at_list = await message_element_wrapper(context, msg_element, chat)
+                sub_main_text, sub_messages, sub_at_list, sub_emoji_list = await message_element_wrapper(
+                    context, msg_element, chat
+                )
                 main_text_len = len(main_text)
                 for at_tuple in sub_at_list:
                     pos = (
@@ -334,9 +349,12 @@ class GoCQHttp(BaseClient):
                         at_tuple[0][1] + main_text_len,
                     )
                     at_dict[pos] = at_tuple[1]
+                emoji_list.extend(
+                    (start + main_text_len, end + main_text_len, cid) for start, end, cid in sub_emoji_list
+                )
                 main_text += sub_main_text
                 messages.extend(sub_messages)
-            return main_text, messages, at_dict
+            return main_text, messages, at_dict, emoji_list
 
         @self.coolq_bot.on_message
         async def handle_msg(context: Event):
@@ -432,10 +450,10 @@ class GoCQHttp(BaseClient):
                 else:  # anonymous user in group
                     author = self.chat_manager.build_efb_chat_as_anonymous_user(chat, context)
 
-                main_text, messages, at_dict = await message_elements_wrapper(context, msg_elements, chat)
+                main_text, messages, at_dict, emoji_list = await message_elements_wrapper(context, msg_elements, chat)
 
                 if main_text != "":
-                    messages.append(self.msg_decorator.qq_text_simple_wrapper(main_text, at_dict))
+                    messages.append(self.msg_decorator.qq_text_simple_wrapper(main_text, at_dict, emoji_list))
                 for i in range(len(messages)):
                     if not isinstance(messages[i], Message):
                         continue
@@ -1059,6 +1077,12 @@ class GoCQHttp(BaseClient):
             return self.msg_decorator.qq_unsupported_wrapper(msg)
         else:
             return await func(*args) if asyncio.iscoroutinefunction(func) else func(*args)
+
+    def qq_face_map(self) -> Dict[int, Dict[str, str]]:
+        """The QQ face -> Telegram custom emoji map, read once from the plugin's data folder."""
+        if self._qq_face_map is None:
+            self._qq_face_map = load_qq_face_map(get_data_path(self.channel.channel_id) / "qq_face_map.json")
+        return self._qq_face_map
 
     async def get_qq_uid(self):
         res = await self.get_login_info()

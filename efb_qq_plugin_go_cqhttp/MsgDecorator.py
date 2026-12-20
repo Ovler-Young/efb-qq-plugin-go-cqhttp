@@ -13,7 +13,14 @@ from ehforwarderbot import Chat, Message, MsgType
 from ehforwarderbot.message import LinkAttribute, LocationAttribute, Substitutions
 from PIL import Image
 
-from .Utils import cq_get_image, download_file, download_voice, download_file_with_limit, DownloadTooLargeError
+from .Utils import (
+    CUSTOM_EMOJI_VENDOR_KEY,
+    cq_get_image,
+    download_file,
+    download_voice,
+    download_file_with_limit,
+    DownloadTooLargeError,
+)
 
 if TYPE_CHECKING:
     from .GoCQHttp import GoCQHttp
@@ -255,13 +262,15 @@ class QQMsgProcessor:
             efb_msg.text = data["text"]
         return [efb_msg]  # todo Port for other music platform
 
-    def qq_text_simple_wrapper(self, text: str, ats: dict):  # This cute function only accepts string!
+    def qq_text_simple_wrapper(self, text: str, ats: dict, emoji_list=None):  # This cute function only accepts string!
         efb_msg = Message()
         efb_msg.type = MsgType.Text
         efb_msg.text = text
         if ats:  # This is used to replace specific text with @blahblah
             # And Milkice really requires a brain check
             efb_msg.substitutions = Substitutions(ats)
+        if emoji_list:  # (start, end, custom emoji id) ranges the master shows as Telegram custom emoji
+            efb_msg.vendor_specific[CUSTOM_EMOJI_VENDOR_KEY] = list(emoji_list)
         return efb_msg
 
     def coolq_code_at_wrapper(self, uid):
