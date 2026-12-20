@@ -7,6 +7,7 @@ from ehforwarderbot.channel import SlaveChannel
 
 from efb_qq_plugin_go_cqhttp.Exceptions import CoolQAPIFailureException
 from efb_qq_plugin_go_cqhttp.GoCQHttp import GoCQHttp
+from efb_qq_plugin_go_cqhttp.Utils import QQ_STICKER_VENDOR_KEY
 
 NOTE = "[合并转发消息无法获取]"
 FOOTER = "合并转发消息结束"
@@ -29,7 +30,7 @@ class ForwardRecordFailureTest(unittest.IsolatedAsyncioTestCase):
         self.client.get_user_info = AsyncMock(return_value={"remark": "alice", "nickname": "alice"})
         self.sent = []
 
-    async def deliver(self, elements, forward_result):
+    async def deliver(self, elements, forward_result, image=None):
         context = {
             "message": elements,
             "user_id": 10001,
@@ -40,7 +41,7 @@ class ForwardRecordFailureTest(unittest.IsolatedAsyncioTestCase):
         send = AsyncMock(side_effect=self.sent.append)
         outcome = forward_result if isinstance(forward_result, BaseException) else None
         query = AsyncMock(side_effect=outcome) if outcome else AsyncMock(return_value=forward_result)
-        image = Message(type=MsgType.Image)
+        image = image or Message(type=MsgType.Image)
         with (
             patch.object(self.client, "coolq_api_query", query),
             patch.object(self.client.msg_decorator, "qq_image_wrapper", AsyncMock(return_value=[image])),
@@ -79,3 +80,18 @@ class ForwardRecordFailureTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("bob（2）：\nhi", text.text)
         self.assertTrue(text.text.endswith(FOOTER))
         self.assertNotIn(NOTE, text.text)
+
+    async def test_pictures_inside_a_forward_are_not_marked_as_stickers(self):
+        record = {
+            "messages": [
+                {
+                    "sender": {"nickname": "bob", "user_id": 2},
+                    "message": [{"type": "image", "data": {"file": "a.image", "subType": 1}}],
+                }
+            ]
+        }
+        image = Message(type=MsgType.Image, vendor_specific={QQ_STICKER_VENDOR_KEY: True})
+        await self.deliver([{"type": "forward", "data": {"id": "res-1"}}], record, image=image)
+
+        self.assertIn(image, self.sent)
+        self.assertNotIn(QQ_STICKER_VENDOR_KEY, image.vendor_specific)
