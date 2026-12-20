@@ -80,6 +80,8 @@ class QQMsgProcessor:
         try:
             limit = getattr(self.inst, "file_size_limit_bytes", None)
             efb_file = await cq_get_image(data["url"], max_bytes=limit) if limit else await cq_get_image(data["url"])
+            if efb_file is None:
+                efb_file = await retry_image_by_md5(data["url"], data.get("file"), max_bytes=limit or None)
         except DownloadTooLargeError:
             # Over-limit: return a File-type message with link in text, no file
             placeholder = Message()
@@ -89,9 +91,6 @@ class QQMsgProcessor:
             mb = int(limit / (1024 * 1024)) if limit else 0
             placeholder.text = f"[Image exceeds size limit ({mb} MB). Not auto-downloaded]\n{data.get('url','')}"
             return [placeholder]
-
-        if efb_file is None:
-            efb_file = await retry_image_by_md5(data["url"], data.get("file"), max_bytes=limit or None)
 
         if efb_file is None:
             efb_msg.type = MsgType.Text

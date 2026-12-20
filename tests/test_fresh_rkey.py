@@ -144,6 +144,17 @@ class GetRkeyTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.requested[-1], private_url.replace("OLD", "PRIVATEKEY"))
         self.assertEqual(self.fetches, 1)
 
+    async def test_a_cached_key_is_fetched_again_after_five_minutes(self):
+        self.assertEqual(await Utils.get_fresh_rkey(1407), "GROUPKEY")
+        key, stamp = Utils._rkey_cache[20]
+        Utils._rkey_cache[20] = (key, stamp - 4 * 60)
+        self.assertEqual(await Utils.get_fresh_rkey(1407), "GROUPKEY")
+        self.assertEqual(self.fetches, 1)
+
+        Utils._rkey_cache[20] = (key, stamp - 5 * 60 - 1)
+        self.assertEqual(await Utils.get_fresh_rkey(1407), "GROUPKEY")
+        self.assertEqual(self.fetches, 2)
+
     async def test_failing_get_rkey_does_not_wait_for_a_remembered_key(self):
         async def offline():
             raise RuntimeError("offline")

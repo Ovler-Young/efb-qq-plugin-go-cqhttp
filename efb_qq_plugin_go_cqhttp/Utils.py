@@ -971,8 +971,10 @@ async def _fresh_rkey_for(url: str) -> Optional[str]:
 
 
 # Fresh rkeys from the QQ client's /get_rkey, by rkey type (20 for group images, 10 for private ones).
+# The client caches its own keys and hands each out until 5 minutes before it expires, so keeping a key
+# here for at most 5 minutes means it is never used after it has expired.
 _RKEY_TYPES = {1407: 20, 1406: 10}
-_RKEY_MAX_AGE = 45 * 60
+_RKEY_MAX_AGE = 5 * 60
 _RKEY_FETCH_TIMEOUT = 10.0
 _rkey_fetcher: Optional[Callable[[], Awaitable[Any]]] = None
 _rkey_cache: dict[int, tuple[str, float]] = {}
@@ -1114,7 +1116,8 @@ async def async_get_file_with_limit(
             raise
         if e.response.status_code == 400:
             fresh_rkey = None
-            if errcount == 0 and _RKEY_PARAM.search(url):
+            own_rkey = _RKEY_PARAM.search(url)
+            if errcount == 0 and own_rkey:
                 fresh_rkey = await get_fresh_rkey(_appid_of(url))
                 if not fresh_rkey:
                     # Without /get_rkey, wait for a good 1407 download; with it, never block.
@@ -1122,6 +1125,9 @@ async def async_get_file_with_limit(
                         fresh_rkey = await _fresh_rkey_for(url)
                     else:
                         fresh_rkey = _remembered_rkey_for(url)
+                if fresh_rkey == own_rkey.group(1):
+                    # The URL already carries the current key, so the 400 has another cause.
+                    fresh_rkey = None
             if fresh_rkey:
                 logger.warning(f"Retrying {without_rkey(url)} with a fresh rkey.")
                 try:
@@ -1219,6 +1225,7 @@ async def retry_image_by_md5(
 
     Older group images whose own URL answers 400 (download?appid=1407&fileid=<number>) still download there.
     Returns the file only when its MD5 matches, else None so the caller keeps its failure text.
+    Raises DownloadTooLargeError when the image is over max_bytes.
     """
     md5 = image_md5(url, file_name)
     if md5 is None or f"/GCHATPIC_NEW/0/0-0-{md5}/" in url.upper():
@@ -1226,6 +1233,8 @@ async def retry_image_by_md5(
     md5_url = f"https://gchat.qpic.cn/gchatpic_new/0/0-0-{md5}/0?term=2"
     try:
         file_obj = await async_get_file_with_limit(md5_url, max_bytes=max_bytes, _normalize=False, _single=True)
+    except DownloadTooLargeError:
+        raise
     except Exception as e:
         logger.warning("Image retry by MD5 failed for %s: %s", md5_url, e)
         return None

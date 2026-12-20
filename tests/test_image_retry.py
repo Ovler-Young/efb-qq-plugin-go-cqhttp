@@ -57,6 +57,17 @@ class RetryByMd5Test(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.requested[-1], MD5_URL)
         message.file.close()
 
+    async def test_image_over_the_limit_found_by_md5_gets_the_size_limit_placeholder(self):
+        client = GoCQHttp.__new__(GoCQHttp)
+        client.file_size_limit_bytes = len(PNG) - 1
+        processor = QQMsgProcessor(client)
+
+        (message,) = await processor.qq_image_wrapper({"file": MD5.lower() + ".image", "url": LEGACY_URL})
+
+        self.assertEqual(message.type, MsgType.Text)
+        self.assertTrue(message.text.startswith("[Image exceeds size limit"), message.text)
+        self.assertEqual(self.requested[-1], MD5_URL)
+
     async def test_md5_is_taken_from_a_gchatpic_path_when_the_file_name_has_none(self):
         url = f"https://gchat.qpic.cn/gchatpic_new/12345/932978658-2854561972-{MD5}/0?term=2&is_origin=1"
 

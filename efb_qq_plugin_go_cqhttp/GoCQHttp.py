@@ -54,6 +54,7 @@ from .Utils import (
     qq_emoji_list,
     set_rkey_fetcher,
     strf_time,
+    without_rkey,
     DownloadTooLargeError,
 )
 
@@ -1609,7 +1610,7 @@ class GoCQHttp(BaseClient):
             )
             return
         except Exception as e:
-            self.logger.warning(f"Failed to download file from {download_url}: {e}")
+            self.logger.warning(f"Failed to download file from {without_rkey(download_url)}: {without_rkey(e)}")
             await self._send_placeholder_file_message(
                 context=context,
                 download_url=download_url,
