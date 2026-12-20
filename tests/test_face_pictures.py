@@ -1,7 +1,9 @@
 import asyncio
 import io
+import json
 import tempfile
 import unittest
+from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx
@@ -11,7 +13,11 @@ from PIL import Image
 
 from efb_qq_plugin_go_cqhttp import Utils
 from efb_qq_plugin_go_cqhttp.GoCQHttp import GoCQHttp
-from efb_qq_plugin_go_cqhttp.Utils import qq_emoji_list
+from efb_qq_plugin_go_cqhttp.Utils import (
+    CUSTOM_EMOJI_VENDOR_KEY,
+    qq_emoji_list,
+    qq_face_names,
+)
 
 MARKET_URL = "https://gxh.vip.qq.com/club/item/parcel/item/ab/abcdef/raw300.gif"
 BIG_FACE_ID = 5
@@ -55,6 +61,7 @@ class FacePicturesTest(unittest.IsolatedAsyncioTestCase):
         self.client.chat_manager = MagicMock()
         self.client.chat_manager.build_efb_chat_as_private = AsyncMock(return_value=chat)
         self.client.get_user_info = AsyncMock(return_value={"remark": "alice", "nickname": "alice"})
+        self.client._qq_face_map = {}
 
     async def deliver(self, elements, files):
         sent = []
@@ -135,6 +142,63 @@ class FacePicturesTest(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(msg.type, MsgType.Text)
         self.assertEqual(msg.text, qq_emoji_list[BIG_FACE_ID])
+
+    async def test_mapped_small_faces_carry_custom_emoji_ranges(self):
+        # 126 shows as the text "[磕头]" today; both faces get their sticker's own emoji as the text underneath.
+        self.client._qq_face_map = {
+            5: {"custom_emoji_id": "111", "emoji": "😭"},
+            126: {"custom_emoji_id": "222", "emoji": "🙂"},
+        }
+        elements = [
+            {"type": "text", "data": {"text": "hi "}},
+            {"type": "face", "data": {"id": "126"}},
+            {"type": "face", "data": {"id": "6"}},
+            {"type": "face", "data": {"id": "5"}},
+        ]
+        (msg,) = await self.deliver(elements, {})
+
+        self.assertEqual(msg.type, MsgType.Text)
+        self.assertEqual(msg.text, "hi 🙂" + qq_emoji_list[6] + "😭")
+        spans = [(start, end, cid) for start, end, cid in msg.vendor_specific[CUSTOM_EMOJI_VENDOR_KEY]]
+        self.assertEqual(spans, [(3, 4, "222"), (4 + len(qq_emoji_list[6]), 5 + len(qq_emoji_list[6]), "111")])
+        for start, end, _ in spans:
+            self.assertIn(msg.text[start:end], ("🙂", "😭"))
+
+    async def test_small_face_without_map_entry_keeps_its_text(self):
+        self.client._qq_face_map = {5: {"custom_emoji_id": "111", "emoji": "😭"}}
+        elements = [{"type": "face", "data": {"id": str(i)}} for i in (6, 348, 999)]
+        (msg,) = await self.deliver(elements, {})
+
+        self.assertEqual(msg.text, qq_emoji_list[6] + qq_face_names[348] + "\u2753")
+        self.assertNotIn(CUSTOM_EMOJI_VENDOR_KEY, msg.vendor_specific)
+
+    async def test_big_face_fallback_text_has_no_custom_emoji(self):
+        self.client._qq_face_map = {BIG_FACE_ID: {"custom_emoji_id": "111", "emoji": "😭"}}
+        (msg,) = await self.deliver([self.big_face()], {})
+
+        self.assertEqual(msg.text, qq_emoji_list[BIG_FACE_ID])
+        self.assertNotIn(CUSTOM_EMOJI_VENDOR_KEY, msg.vendor_specific)
+
+    def test_the_map_is_read_from_the_plugin_data_folder_once(self):
+        with tempfile.TemporaryDirectory() as folder:
+            (Path(folder) / "qq_face_map.json").write_text(json.dumps({"5": {"custom_emoji_id": "111", "emoji": "😭"}}))
+            self.client._qq_face_map = None
+            with patch("efb_qq_plugin_go_cqhttp.GoCQHttp.get_data_path", return_value=Path(folder)) as data_path:
+                self.assertEqual(self.client.qq_face_map(), {5: {"custom_emoji_id": "111", "emoji": "😭"}})
+                self.client.qq_face_map()
+
+        data_path.assert_called_once_with("test.qq")
+
+    def test_a_missing_or_broken_map_gives_no_faces(self):
+        with tempfile.TemporaryDirectory() as folder:
+            broken = Path(folder) / "broken.json"
+            broken.write_text("{not json")
+            odd = Path(folder) / "odd.json"
+            odd.write_text(json.dumps({"x": {"custom_emoji_id": "1", "emoji": "a"}, "6": {"emoji": "a"}, "7": "a"}))
+
+            self.assertEqual(Utils.load_qq_face_map(Path(folder) / "missing.json"), {})
+            self.assertEqual(Utils.load_qq_face_map(broken), {})
+            self.assertEqual(Utils.load_qq_face_map(odd), {})
 
 
 class MissingBigFaceTest(unittest.IsolatedAsyncioTestCase):
