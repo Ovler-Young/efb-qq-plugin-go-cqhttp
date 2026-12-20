@@ -877,6 +877,11 @@ class GoCQHttp(BaseClient):
                 self.debug = debug
                 config.use_reloader = debug
             config.errorlog = config.accesslog
+            # Requests held by `_hold_request_on_exit` must stay unanswered until the process
+            # exits: when the grace period ends, the server cancels them and replies 500.
+            config.graceful_timeout = 3600
+
+            self.coolq_bot.server_app.before_request(self._hold_request_on_exit)
 
             # Gracefully shutdown the Quard app `coolq_bot.server_app`
             # See https://hypercorn.readthedocs.io/en/latest/how_to_guides/api_usage.html#graceful-shutdown
@@ -905,6 +910,20 @@ class GoCQHttp(BaseClient):
             await asyncio.sleep(0.1)
         self.logger.debug("EFB is exiting, closing the QQ event listener")
         self.shutdown_event.set()
+
+    async def _hold_request_on_exit(self):
+        """
+        Never answer a request that arrives once EFB has started to shut down.
+
+        The QQ client keeps its connection to the listener open, and closing the
+        listener does not close that connection, so an event could still be posted
+        on it and answered with 200. Left unanswered, the request ends when the
+        server drops the connection, which the client counts as a failure to retry.
+        """
+        from ehforwarderbot.__main__ import exit_event
+
+        if exit_event.is_set():
+            await asyncio.Event().wait()
 
     def relogin(self):
         raise NotImplementedError
@@ -1737,8 +1756,8 @@ class GoCQHttp(BaseClient):
         """
 
         self.logger.debug("Gracefully stopping QQ Slave")
-        self.shutdown_event.set()
-        self.loop.stop()
+        self.loop.call_soon_threadsafe(self.shutdown_event.set)
+        self.loop.call_soon_threadsafe(self.loop.stop)
         self.t.join()
 
     def _apply_message_sent_patch(self):
