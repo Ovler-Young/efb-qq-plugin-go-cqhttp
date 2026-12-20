@@ -930,6 +930,14 @@ def without_rkey(text: object) -> str:
     return _RKEY_IN_TEXT.sub(lambda match: match.group(1) if match.group(2) else "", str(text))
 
 
+_IMAGE_CQ_CODE = re.compile(r"\[CQ:image(?:,[^\]]*)?\]")
+
+
+def image_cq_codes_to_placeholder(text: str) -> str:
+    """Replace image CQ codes in quoted text, which carry the image URL and its rkey."""
+    return _IMAGE_CQ_CODE.sub("[Image]", text)
+
+
 def _rkey_of_1407_url(url: str) -> Optional[str]:
     if urllib.parse.parse_qs(urllib.parse.urlparse(url).query).get("appid") != ["1407"]:
         return None
