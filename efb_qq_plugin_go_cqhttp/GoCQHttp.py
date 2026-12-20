@@ -881,6 +881,7 @@ class GoCQHttp(BaseClient):
             # Gracefully shutdown the Quard app `coolq_bot.server_app`
             # See https://hypercorn.readthedocs.io/en/latest/how_to_guides/api_usage.html#graceful-shutdown
             self.loop.create_task(serve(self.coolq_bot.server_app, config, shutdown_trigger=self.shutdown_event.wait))
+            self.loop.create_task(self._close_listener_on_exit())
             self.loop.create_task(self.check_status_periodically())
             self.loop.create_task(self.update_contacts_periodically())
             self.loop.run_forever()
@@ -888,6 +889,22 @@ class GoCQHttp(BaseClient):
         self.t = threading.Thread(target=_run)
         self.t.daemon = True
         self.t.start()
+
+    async def _close_listener_on_exit(self):
+        """
+        Close the HTTP listener as soon as EFB starts to shut down.
+
+        EFB stops the master channel before the slave channels, and the master
+        drops incoming messages from then on. An event POSTed by the QQ client in
+        that window would get HTTP 200 and be lost, since the client retries only
+        when the connection itself fails. Refusing the connection makes it retry.
+        """
+        from ehforwarderbot.__main__ import exit_event
+
+        while not exit_event.is_set():
+            await asyncio.sleep(0.1)
+        self.logger.debug("EFB is exiting, closing the QQ event listener")
+        self.shutdown_event.set()
 
     def relogin(self):
         raise NotImplementedError
