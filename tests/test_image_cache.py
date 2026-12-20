@@ -82,6 +82,13 @@ class ImageCacheIndexTest(unittest.TestCase):
 
         self.assertIsNone(self.index.read(md5, max_bytes=99))
 
+    def test_metadata_files_are_not_indexed(self):
+        (self.root / "README.md").write_text("not an image")
+        (self.root / "MANIFEST.csv").write_text("hash,bytes,local_path\n")
+        self.index.scan()
+
+        self.assertEqual(self.index.stats()["rows"], 0)
+
     def test_zero_byte_and_invalid_md5_are_ignored(self):
         (self.root / "empty.cache").write_bytes(b"")
         self.index.scan()

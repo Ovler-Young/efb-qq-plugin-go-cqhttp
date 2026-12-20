@@ -49,6 +49,8 @@ DEFAULT_SEED_TSV = "/root/rescue/out/b_solve/b-nt/cache_content_all.tsv"
 SEED_ROOT = "/root/cq/data/cache"
 DEFAULT_SEED_MANIFEST = "/root/rescue/out/b_solve/b-stores/stable35/MANIFEST.csv"
 SEED_MANIFEST_BASE = "/root/rescue/out/b_solve/b-stores"
+# Manifest/README files next to the stable images are not images.
+_NON_IMAGE_NAMES = frozenset({"MANIFEST.csv", "MANIFEST.json", "README", "README.md", "README.txt"})
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS files (
@@ -283,6 +285,8 @@ class ImageCacheIndex:
                     seen = set()
                     for dirpath, _dirnames, filenames in os.walk(root):
                         for name in filenames:
+                            if name in _NON_IMAGE_NAMES:
+                                continue
                             path = os.path.join(dirpath, name)
                             try:
                                 stat = os.stat(path)
