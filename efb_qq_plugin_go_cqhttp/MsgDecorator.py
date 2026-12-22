@@ -39,6 +39,12 @@ QFACE_ASSET_URL = "https://koishi.js.org/QFace/assets/qq_emoji/{id}/{kind}/{id}.
 QQ_STICKER_SUBTYPES = frozenset({1, 2, 3, 4, 7, 9, 10, 13})
 
 
+# Seconds for reading a group album upload and downloading its pictures. The largest upload seen had 74 pictures, which
+# just fit at up to 3 seconds each and four at once. The QQ client posts an event again when it is not answered within
+# its own timeout (300 s in the setup measured), and the messages still have to be sent in what is left of that.
+ALBUM_UPLOAD_TIMEOUT = 60
+
+
 def _apng_to_gif(path: str) -> "IO | None":
     """Return a looping GIF with the frames of the animated PNG at `path`, or None if it is not animated."""
     with Image.open(path) as apng:
@@ -410,14 +416,55 @@ class QQMsgProcessor:
         efb_msg.text = data["data"]
         return [efb_msg]
 
-    async def _group_album_messages(self, meta):
+    async def _album_upload_pictures(self, feed, chat):
+        """The pictures and videos of a group album upload in album order, as far as they can be had in time."""
+        query = parse_qs(urlparse(feed.get("jumpUrl", "")).query)
+        group, album, batch = (query.get(key, [""])[0] for key in ("groupid", "albumid", "batchid"))
+        # Card fields are supplied by the sender. Only read the albums of the group the card is in.
+        if chat is None or chat.uid != f"group_{group}":
+            return []
+        pictures = {}
+        slots = asyncio.Semaphore(4)
+
+        async def fetch(number, item):
+            async with slots:
+                if item["type"] == "video":
+                    (picture,) = await self.qq_video_wrapper({"url": item["url"], "file": item["id"]}, chat)
+                else:
+                    picture = await self._qq_picture(item["url"], item["id"], chat)
+            if picture and picture.type != MsgType.Text:
+                pictures[number] = picture
+
+        async def read():
+            upload = await self.inst.coolq_api_query(
+                "get_group_album_upload", group_id=int(group), album_id=album, batch_id=batch
+            )
+            items = [item for item in upload["items"] if item.get("url")]
+            fetches = (fetch(number, item) for number, item in enumerate(items))
+            errors = [error for error in await asyncio.gather(*fetches, return_exceptions=True) if error]
+            if errors:
+                raise errors[0]
+
+        try:
+            await asyncio.wait_for(read(), ALBUM_UPLOAD_TIMEOUT)
+        except Exception as e:  # noqa: BLE001 - whatever goes wrong, the card itself still has to arrive
+            self.logger.warning("Group album upload %s: %d pictures, then %r", batch, len(pictures), e)
+        return [pictures[number] for number in sorted(pictures)]
+
+    async def _group_album_messages(self, meta, pictures=None):
         title = meta["title"]
         if meta.get("desc"):
             title += "\n" + meta["desc"]
-        return await self._preview_card_messages("群相册", title, meta.get("preview", ""), meta.get("jumpUrl", ""))
+        return await self._preview_card_messages(
+            "群相册", title, meta.get("preview", ""), meta.get("jumpUrl", ""), pictures
+        )
 
-    async def _preview_card_messages(self, tag, title, preview, link):
+    async def _preview_card_messages(self, tag, title, preview, link, pictures=None):
         caption = f"【{tag}】\n\n{title}"
+        text = "\n\n".join(filter(None, (caption, link)))
+        if pictures:
+            pictures[0].text = text
+            return pictures
 
         # Card fields are supplied by the sender. Only fetch QQ-hosted previews.
         url = urlparse(preview)
@@ -425,14 +472,14 @@ class QQMsgProcessor:
             image = (await self.qq_image_wrapper({"url": preview}))[0]
             if image.file:
                 if image.mime.startswith("image/"):
-                    image.text = "\n\n".join(filter(None, (caption, link)))
+                    image.text = text
                     return [image]
                 image.file.close()
 
         urls = "\n".join(filter(None, (preview, link)))
         return [Message(type=MsgType.Text, text="\n\n".join(filter(None, (caption, urls))))]
 
-    async def qq_json_wrapper(self, data, _: Chat = None):
+    async def qq_json_wrapper(self, data, chat: Chat = None):
         efb_msg = Message()
         efb_msg.type = MsgType.Text
         efb_msg.text = data["data"]
@@ -605,7 +652,10 @@ class QQMsgProcessor:
                         # jumpUrl is an mqzone:// link for the QQ app, pcJumpUrl its web address
                         "jumpUrl": meta_feed.get("pcJumpUrl", ""),
                     }
-                    return await self._group_album_messages(album)
+                    # The card shows one picture, which is all there is to an upload of one
+                    single = count.startswith(("上传1张", "上传1个"))
+                    pictures = [] if single else await self._album_upload_pictures(meta_feed, chat)
+                    return await self._group_album_messages(album, pictures)
                 return await self._preview_card_messages(
                     "频道帖子", meta_feed["title"], meta_feed.get("cover", ""), meta_feed.get("jumpUrl", "")
                 )

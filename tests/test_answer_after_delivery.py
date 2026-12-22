@@ -1,4 +1,5 @@
 import asyncio
+import json
 import socket
 import unittest
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -88,9 +89,9 @@ class AnswerAfterDeliveryTest(unittest.IsolatedAsyncioTestCase):
         await self.release.wait()
         self.delivered.append(message)
 
-    async def post(self, timeout=5):
+    async def post(self, timeout=5, **changes):
         async with httpx.AsyncClient(trust_env=False, timeout=timeout) as http:
-            return (await http.post(self.url, json=EVENT, headers={"X-Self-ID": "1"})).status_code
+            return (await http.post(self.url, json=EVENT | changes, headers={"X-Self-ID": "1"})).status_code
 
     async def test_answers_once_the_message_is_delivered(self):
         request = asyncio.create_task(self.post())
@@ -136,3 +137,29 @@ class AnswerAfterDeliveryTest(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(await self.post(), 204)
                 self.assertEqual([(m.text, m.author.display_name) for m in self.delivered], [("hello", "bob")])
                 self.assertEqual(self.client.stranger_dict, {})
+
+    async def test_an_album_read_that_hangs_does_not_delay_another_chat(self):
+        self.release.set()
+        self.api["get_group_list"].append({"group_id": 2, "group_name": "other"})
+        reading, answer = asyncio.Event(), asyncio.Event()
+
+        async def query(func_name, **params):
+            if func_name == "get_group_album_upload":
+                reading.set()
+                await answer.wait()
+            return await self.query(func_name, **params)
+
+        feed = {
+            "title": "album",
+            "forwardMessage": "上传4张图片",
+            "jumpUrl": f"mqzone://arouse/groupalbum/feeddetail?groupid={GROUP}&albumid=a&batchid=1",
+        }
+        card = {"app": "com.tencent.feed.lua", "bizsrc": "group_album.upload", "meta": {"feed": feed}}
+        with patch.object(self.client, "coolq_api_query", query):
+            album = asyncio.create_task(self.post(message=[{"type": "json", "data": {"data": json.dumps(card)}}]))
+            await asyncio.wait_for(reading.wait(), 5)
+            self.assertEqual(await self.post(timeout=2, group_id=2, message_id=8), 204)
+            self.assertEqual([(m.chat.uid, m.text) for m in self.delivered], [("group_2", "hello")])
+            answer.set()
+            self.assertEqual(await album, 204)
+        self.assertEqual([m.chat.uid for m in self.delivered], ["group_2", "group_1"])
