@@ -82,9 +82,10 @@ class ChatManager:
                 members = await self.channel.QQClient.get_group_member_list(chat_uid, False)
                 if members:
                     for member in members:
+                        remark = await self.channel.QQClient.get_friend_remark(member["user_id"])
                         efb_chat.add_member(
-                            name=str(member["card"]),
-                            alias=str(member["nickname"]),
+                            name=str(remark or member["nickname"]),
+                            alias=str(member["card"]),
                             uid=str(member["user_id"]),
                         )
         else:
