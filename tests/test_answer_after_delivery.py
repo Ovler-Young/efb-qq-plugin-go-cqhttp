@@ -1,0 +1,138 @@
+import asyncio
+import socket
+import unittest
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import httpx
+from ehforwarderbot import coordinator
+from ehforwarderbot.__main__ import exit_event
+from ehforwarderbot.channel import SlaveChannel
+from hypercorn.asyncio import serve
+from hypercorn.config import Config
+
+from efb_qq_plugin_go_cqhttp.Exceptions import (
+    CoolQAPIFailureException,
+    CoolQDisconnectedException,
+)
+from efb_qq_plugin_go_cqhttp.GoCQHttp import GoCQHttp
+
+GROUP = 1
+MEMBER = {"user_id": 10001, "card": "", "nickname": "bob"}
+EVENT = {
+    "post_type": "message",
+    "message_type": "group",
+    "sub_type": "normal",
+    "message_id": 7,
+    "group_id": GROUP,
+    "user_id": 10001,
+    "message": [{"type": "text", "data": {"text": "hello"}}],
+    "sender": {"user_id": 10001, "nickname": "bob"},
+}
+MODULE = "efb_qq_plugin_go_cqhttp.GoCQHttp"
+
+
+class AnswerAfterDeliveryTest(unittest.IsolatedAsyncioTestCase):
+    """The QQ client posts an event until it is answered, so the answer has to wait for the delivery."""
+
+    def setUp(self):
+        config = {"GoCQHttp": {"api_root": "http://127.0.0.1:5700", "access_token": ""}}
+        channel = MagicMock(spec=SlaveChannel, channel_id="test.qq", channel_name="QQ", channel_emoji="Q")
+        with patch(f"{MODULE}.CQHttp.call_action", AsyncMock(return_value={"good": True, "online": True})):
+            self.client = GoCQHttp("GoCQHttp", config, channel)
+        channel.QQClient = self.client
+        for cache in ("friend_dict", "stranger_dict", "group_member_dict"):
+            setattr(self.client, cache, {})
+        self.api = {
+            "get_friend_list": [],
+            "get_group_list": [{"group_id": GROUP, "group_name": "group"}],
+            "get_group_member_list": [MEMBER],
+            "get_stranger_info": MEMBER,
+        }
+
+    async def asyncSetUp(self):
+        self.delivering, self.release, self.delivered = asyncio.Event(), asyncio.Event(), []
+        for patcher in (
+            patch.object(self.client, "coolq_api_query", self.query),
+            patch.object(coordinator, "master", MagicMock(), create=True),
+            patch(f"{MODULE}.async_send_messages_to_master", self.deliver),
+        ):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        self.addCleanup(exit_event.clear)
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            address = f"127.0.0.1:{s.getsockname()[1]}"
+        self.url = f"http://{address}/"
+        config = Config()
+        config.bind = [address]
+        server = asyncio.create_task(
+            serve(self.client.coolq_bot.server_app, config, shutdown_trigger=asyncio.Event().wait)
+        )
+        self.addCleanup(server.cancel)
+        async with httpx.AsyncClient(trust_env=False) as http:
+            while not server.done():
+                try:
+                    await http.get(self.url)
+                    break
+                except httpx.ConnectError:
+                    await asyncio.sleep(0.05)
+
+    async def query(self, func_name, **_):
+        answer = self.api.get(func_name)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    async def deliver(self, message):
+        self.delivering.set()
+        await self.release.wait()
+        self.delivered.append(message)
+
+    async def post(self, timeout=5):
+        async with httpx.AsyncClient(trust_env=False, timeout=timeout) as http:
+            return (await http.post(self.url, json=EVENT, headers={"X-Self-ID": "1"})).status_code
+
+    async def test_answers_once_the_message_is_delivered(self):
+        request = asyncio.create_task(self.post())
+        await asyncio.wait_for(self.delivering.wait(), 5)
+        await asyncio.sleep(0.3)
+        self.assertFalse(request.done())
+        self.release.set()
+        self.assertEqual(await request, 204)
+        self.assertEqual(len(self.delivered), 1)
+
+    async def test_no_answer_when_efb_exits_during_the_delivery(self):
+        request = asyncio.create_task(self.post(timeout=1.5))
+        await asyncio.wait_for(self.delivering.wait(), 5)
+        exit_event.set()
+        self.release.set()
+        with self.assertRaises(httpx.ReadTimeout):
+            await request
+        self.assertEqual(len(self.delivered), 1)
+
+    async def test_message_of_a_client_that_disconnects_is_still_delivered(self):
+        with self.assertRaises(httpx.ReadTimeout):
+            await self.post(timeout=0.5)
+        await asyncio.sleep(0.3)
+        self.release.set()
+        await asyncio.sleep(0.3)
+        self.assertEqual(len(self.delivered), 1)
+
+    async def test_a_crash_is_logged_and_answered(self):
+        self.api["get_stranger_info"] = CoolQDisconnectedException("gone")
+        with self.assertLogs(MODULE, "ERROR") as logs:
+            self.assertEqual(await self.post(), 204)
+        self.assertIn("CoolQDisconnectedException: gone", logs.output[0])
+        self.assertEqual(self.delivered, [])
+
+    async def test_a_name_qq_does_not_tell_is_taken_from_the_group_or_the_event(self):
+        self.release.set()
+        failure = CoolQAPIFailureException("no such user")
+        for stranger, members in ((failure, [MEMBER]), (None, [MEMBER]), (failure, []), (None, None)):
+            with self.subTest(stranger=stranger, members=members):
+                self.client.group_member_dict.clear()
+                self.api.update(get_stranger_info=stranger, get_group_member_list=members)
+                self.delivered.clear()
+                self.assertEqual(await self.post(), 204)
+                self.assertEqual([(m.text, m.author.display_name) for m in self.delivered], [("hello", "bob")])
+                self.assertEqual(self.client.stranger_dict, {})

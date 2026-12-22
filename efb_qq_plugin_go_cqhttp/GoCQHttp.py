@@ -158,6 +158,7 @@ class GoCQHttp(BaseClient):
         self._group_list_loaded = False
         self.msg_decorator = QQMsgProcessor(instance=self)
         self._qq_face_map: Optional[Dict[int, Dict[str, str]]] = None
+        self._message_tasks: set[asyncio.Task] = set()
 
         self.loop = asyncio.get_event_loop()
         self.shutdown_event = asyncio.Event()
@@ -382,8 +383,8 @@ class GoCQHttp(BaseClient):
         @self.coolq_bot.on_message
         async def handle_msg(context: Event):
             """
-            Wrap `_handle_msg` to handle the coming message. And
-            use `asyncio.create_task` to create a new task to run `_handle_msg`
+            Handle the coming message with `_handle_msg`, and answer only when that is done:
+            the QQ client posts an event again until it is answered.
 
             :param event: the event object of CQHTTP, see
             https://aiocqhttp.nonebot.dev/module/aiocqhttp/#aiocqhttp.Event
@@ -440,7 +441,7 @@ class GoCQHttp(BaseClient):
                     context.pop("sender")
 
                 if context["message_type"] == "private":
-                    user = await self.get_user_info(qq_uid)
+                    user = await self.get_user_info(qq_uid, sender=context.get("sender"))
                     context["alias"] = user["remark"]
                     chat: PrivateChat = await self.chat_manager.build_efb_chat_as_private(context)
                 else:
@@ -459,7 +460,9 @@ class GoCQHttp(BaseClient):
                                 uid=ChatID("__{context[uid_prefix]}__".format(context=context)),
                             )
                         else:
-                            user = await self.get_user_info(qq_uid, group_id=context["group_id"])
+                            user = await self.get_user_info(
+                                qq_uid, group_id=context["group_id"], sender=context.get("sender")
+                            )
                             context["nickname"] = user["remark"]
                             if user["is_in_group"]:
                                 context["alias"] = user["in_group_info"]["card"]
@@ -498,7 +501,19 @@ class GoCQHttp(BaseClient):
                     efb_msg.deliver_to = coordinator.master
                     await async_send_messages_to_master(efb_msg)
 
-            asyncio.create_task(_handle_msg())
+            async def _handle_msg_logged():
+                try:
+                    await _handle_msg()
+                except Exception:
+                    self.logger.exception("Failed to handle message %s", context.get("message_id"))
+
+            # A client that disconnects ends this request, but not the task.
+            task = asyncio.create_task(_handle_msg_logged())
+            self._message_tasks.add(task)
+            task.add_done_callback(self._message_tasks.discard)
+            await asyncio.shield(task)
+            # The master drops messages while EFB exits, so this one may not have been delivered.
+            await self._hold_request_on_exit()
 
         @self.coolq_bot.on_notice("group_increase")
         async def handle_group_increase_msg(context: Event):
@@ -933,7 +948,7 @@ class GoCQHttp(BaseClient):
 
     async def _hold_request_on_exit(self):
         """
-        Never answer a request that arrives once EFB has started to shut down.
+        Never answer a request once EFB has started to shut down.
 
         The QQ client keeps its connection to the listener open, and closing the
         listener does not close that connection, so an event could still be posted
@@ -1179,13 +1194,17 @@ class GoCQHttp(BaseClient):
             except CoolQAPIFailureException as e:
                 self.deliver_alert_to_master(("Failed the get group member detail.") + "{}".format(e))
                 return []
+            if member_list is None:
+                return []
             self.group_member_dict[group_id] = {
                 "members": member_list,
                 "time": datetime.now(),
             }
         return self.group_member_dict[group_id]["members"]
 
-    async def get_user_info(self, user_id: int, group_id: Optional[str] = None, no_cache=False):
+    async def get_user_info(
+        self, user_id: int, group_id: Optional[str] = None, no_cache=False, sender: Optional[Dict[str, Any]] = None
+    ):
         """
         Get the user info from the cache `self.friend_dict` or `self.stranger_dict`.
         If the user is not in the cache, then query the CoolQ API. And then update the cache.
@@ -1199,6 +1218,7 @@ class GoCQHttp(BaseClient):
         :param user_id: The user id.
         :param group_id: The group id. If the user is in the group, then the user is a member.
         :param no_cache: If True, then query the CoolQ API directly.
+        :param sender: The sender of the event, whose nickname is used if QQ does not tell who the user is.
 
         :return: The user info.
         """
@@ -1210,14 +1230,15 @@ class GoCQHttp(BaseClient):
             user = copy.deepcopy(friend)
             user["is_friend"] = True
         else:
-            if no_cache:
-                stranger = await self.coolq_api_query("get_stranger_info", user_id=user_id)
-                self.stranger_dict[user_id] = stranger
             stranger = self.stranger_dict.get(user_id)
-            if stranger is None:
-                stranger = await self.coolq_api_query("get_stranger_info", user_id=user_id)
-                self.stranger_dict[user_id] = stranger
-            user = copy.deepcopy(stranger)
+            if no_cache or stranger is None:
+                try:
+                    stranger = await self.coolq_api_query("get_stranger_info", user_id=user_id) or stranger
+                except CoolQAPIFailureException as e:
+                    self.logger.warning("Failed to get the info of user %s: %s", user_id, e)
+                if stranger:
+                    self.stranger_dict[user_id] = stranger
+            user = copy.deepcopy(stranger) or {"nickname": (sender or {}).get("nickname") or str(user_id)}
             user["is_friend"] = False
         if group_id is not None:
             member = next(
@@ -1231,6 +1252,8 @@ class GoCQHttp(BaseClient):
                     ),
                     None,
                 )
+            if member and not friend and not stranger:
+                user["nickname"] = member["nickname"]
             user["is_in_group"] = member is not None
             # Someone who left the group has no card in it, but can still be mentioned there.
             user["in_group_info"] = member or {"card": "", "nickname": user["nickname"]}
