@@ -57,6 +57,7 @@ from .Utils import (
     qq_emoji_list,
     set_image_cache,
     set_rkey_fetcher,
+    set_source_time,
     strf_time,
     without_rkey,
     DownloadTooLargeError,
@@ -487,6 +488,7 @@ class GoCQHttp(BaseClient):
                     )
                     efb_msg.chat = chat
                     efb_msg.author = author
+                    set_source_time(efb_msg, context)
                     # if qq_uid != '80000000':
 
                     # Append discuss group into group list
@@ -1507,6 +1509,7 @@ class GoCQHttp(BaseClient):
             text=(event_description + "\n\n" + context["message"]) if event_description else context["message"],
             deliver_to=coordinator.master,
         )
+        set_source_time(msg, context)
         await async_send_messages_to_master(msg)
 
     def _make_msg_to_master(self, context):
@@ -1648,6 +1651,7 @@ class GoCQHttp(BaseClient):
         efb_msg.author = await self.chat_manager.build_or_get_efb_member(efb_msg.chat, context)
         efb_msg.uid = str(context.get("user_id", "")) + "_" + str(uuid.uuid4()) + "_1"
         efb_msg.deliver_to = coordinator.master
+        set_source_time(efb_msg, context)
         await async_send_messages_to_master(efb_msg)
 
     async def async_download_file(self, context, download_url):
@@ -1686,6 +1690,7 @@ class GoCQHttp(BaseClient):
             efb_msg.chat = await self.chat_manager.build_efb_chat_as_group(context)
         efb_msg.author = await self.chat_manager.build_or_get_efb_member(efb_msg.chat, context)
         efb_msg.deliver_to = coordinator.master
+        set_source_time(efb_msg, context)
         await async_send_messages_to_master(efb_msg)
 
     async def async_download_group_file(self, context, group_id, file_id, busid):

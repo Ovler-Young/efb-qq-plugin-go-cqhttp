@@ -846,6 +846,15 @@ CUSTOM_EMOJI_VENDOR_KEY = "blueset.telegram.custom_emoji"
 # Set to True on an Image/Animation message that QQ marks as a sticker; the Telegram master then sends it as one.
 QQ_STICKER_VENDOR_KEY = "blueset.telegram.qq_sticker"
 
+# When the message was originally sent (Unix time), if it is delivered late; the Telegram master then shows it.
+SOURCE_TIME_VENDOR_KEY = "blueset.telegram.source_time"
+
+
+def set_source_time(msg: Message, context: dict[str, Any]):
+    """Pass on the `source_time` of the event `msg` was made from; events that arrive live have none."""
+    if "source_time" in context:
+        msg.vendor_specific[SOURCE_TIME_VENDOR_KEY] = context["source_time"]
+
 
 def load_qq_face_map(path: Path) -> Dict[int, Dict[str, str]]:
     """
