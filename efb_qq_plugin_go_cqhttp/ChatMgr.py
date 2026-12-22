@@ -6,6 +6,8 @@ from ehforwarderbot import Chat
 from ehforwarderbot.chat import GroupChat, PrivateChat, SystemChat
 from ehforwarderbot.types import ChatID
 
+from .Exceptions import CoolQClientException
+
 
 class ChatManager:
     def __init__(self, channel: "QQMessengerChannel"):
@@ -81,10 +83,15 @@ class ChatManager:
             if update_member:
                 members = await self.channel.QQClient.get_group_member_list(chat_uid, False)
                 if members:
+                    get_remark = self.channel.QQClient.get_friend_remark
+                    try:
+                        remarks = {member["user_id"]: await get_remark(member["user_id"]) for member in members}
+                    except CoolQClientException as e:
+                        self.logger.warning("Failed to load the friend remarks for group %s: %s", chat_uid, e)
+                        remarks = {}
                     for member in members:
-                        remark = await self.channel.QQClient.get_friend_remark(member["user_id"])
                         efb_chat.add_member(
-                            name=str(remark or member["nickname"]),
+                            name=str(remarks.get(member["user_id"]) or member["nickname"]),
                             alias=str(member["card"]),
                             uid=str(member["user_id"]),
                         )
