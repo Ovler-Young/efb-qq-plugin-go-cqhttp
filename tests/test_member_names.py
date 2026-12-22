@@ -4,6 +4,10 @@ from unittest.mock import AsyncMock, MagicMock, patch
 from ehforwarderbot import coordinator
 from ehforwarderbot.channel import SlaveChannel
 
+from efb_qq_plugin_go_cqhttp.Exceptions import (
+    CoolQAPIFailureException,
+    CoolQDisconnectedException,
+)
 from efb_qq_plugin_go_cqhttp.GoCQHttp import GoCQHttp
 
 GROUP = 1
@@ -53,3 +57,16 @@ class MemberNamesTest(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual({uid: chat.get_member(uid).long_name for uid in NAMES}, NAMES)
         self.assertEqual({message.author.uid: message.author.long_name for message in sent}, NAMES)
+
+    async def test_member_list_shows_nicknames_when_the_friend_list_cannot_be_loaded(self):
+        group = {"message_type": "group", "group_id": GROUP}
+        api = AsyncMock(side_effect=lambda func_name, **_: API[func_name])
+        for error in (CoolQAPIFailureException, CoolQDisconnectedException):
+            with (
+                self.subTest(error=error.__name__),
+                patch.object(self.client, "coolq_api_query", api),
+                patch.object(self.client, "update_friend_list", AsyncMock(side_effect=error)),
+            ):
+                chat = await self.client.chat_manager.build_efb_chat_as_group(group, update_member=True)
+                names = {uid: chat.get_member(uid).long_name for uid in NAMES}
+                self.assertEqual(names, {**NAMES, "10003": "carol in group (carol)"})
