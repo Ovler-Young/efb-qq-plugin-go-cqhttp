@@ -849,6 +849,13 @@ QQ_STICKER_VENDOR_KEY = "blueset.telegram.qq_sticker"
 # When the message was originally sent (Unix time), if it is delivered late; the Telegram master then shows it.
 SOURCE_TIME_VENDOR_KEY = "blueset.telegram.source_time"
 
+# When the event says the message was sent (Unix time), late or not; unlike the source time it is not for display.
+SENT_TIME_VENDOR_KEY = "blueset.telegram.sent_time"
+
+# On each message made from a QQ message that became several, in QQ's order:
+# {"id": the QQ message id, "number": 1 to total, "total": how many there are}.
+MESSAGE_PART_VENDOR_KEY = "blueset.telegram.message_part"
+
 
 def set_source_time(msg: Message, context: dict[str, Any]):
     """Pass on the `source_time` of the event `msg` was made from; events that arrive live have none."""
