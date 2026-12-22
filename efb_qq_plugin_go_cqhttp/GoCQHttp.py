@@ -1192,7 +1192,7 @@ class GoCQHttp(BaseClient):
         Note: we need to add the following fields to the user info:
         + `is_friend`: True if the user is a friend of the bot.
         + `is_group_member`: True if the user is a member of the group.
-        + `in_group_info`: The member info in the group.
+        + `in_group_info`: The member info in the group; for someone not in it, an empty card and the nickname.
 
         :param user_id: The user id.
         :param group_id: The group id. If the user is in the group, then the user is a member.
@@ -1218,7 +1218,6 @@ class GoCQHttp(BaseClient):
             user = copy.deepcopy(stranger)
             user["is_friend"] = False
         if group_id is not None:
-            user["is_in_group"] = False
             member = next(
                 filter(lambda member: member["user_id"] == user_id, await self.get_group_member_list(group_id)), None
             )
@@ -1230,9 +1229,9 @@ class GoCQHttp(BaseClient):
                     ),
                     None,
                 )
-            if member is not None:
-                user["is_in_group"] = True
-                user["in_group_info"] = member
+            user["is_in_group"] = member is not None
+            # Someone who left the group has no card in it, but can still be mentioned there.
+            user["in_group_info"] = member or {"card": "", "nickname": user["nickname"]}
         remark = user.get("remark")
         if not remark:
             user["remark"] = user["nickname"]
