@@ -43,6 +43,7 @@ class ChannelFeedShareTest(unittest.IsolatedAsyncioTestCase):
 
             self.assertEqual(message.type, MsgType.Image)
             self.assertIs(message.file, photo)
+            self.assertIn("【频道帖子】", message.text)
             self.assertIn("无敌的岁兽金刚！", message.text)
             self.assertIn(self.link, message.text)
             self.assertNotIn(self.cover, message.text)

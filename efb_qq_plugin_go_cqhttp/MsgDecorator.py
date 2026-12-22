@@ -573,12 +573,29 @@ class QQMsgProcessor:
                     )
                 )
 
-            # QQ频道帖子分享
+            # QQ频道帖子分享、群相册上传
             elif dict_data["app"] == "com.tencent.feed.lua":
                 meta_feed = dict_data["meta"]["feed"]
+                if dict_data.get("bizsrc") == "group_album.upload":
+                    count = meta_feed.get("forwardMessage", "")
+                    album = {
+                        "title": meta_feed["title"],
+                        # QQ has sent 0 for an upload that did have a picture
+                        "desc": "" if count.startswith("上传0") else count,
+                        "preview": meta_feed.get("cover", ""),
+                        # jumpUrl is an mqzone:// link for the QQ app, pcJumpUrl its web address
+                        "jumpUrl": meta_feed.get("pcJumpUrl", ""),
+                    }
+                    return await self._group_album_messages(album)
                 return await self._preview_card_messages(
                     "频道帖子", meta_feed["title"], meta_feed.get("cover", ""), meta_feed.get("jumpUrl", "")
                 )
+
+            # 新建群相册 (its preview is only QQ's empty-album placeholder)
+            elif dict_data["app"] == "com.tencent.activity.md" and dict_data.get("bizsrc") == "group_album.creatalbum":
+                meta_activity = dict_data["meta"]["activity"]
+                album = {"title": meta_activity["desc"], "jumpUrl": meta_activity["jumpUrl"]["pcJumpUrl"]}
+                return await self._group_album_messages(album)
 
             elif dict_data["app"] == "com.tencent.eventshare.lua":
                 meta_eventshare = dict_data["meta"]["eventshare"]
