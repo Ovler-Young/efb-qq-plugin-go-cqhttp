@@ -15,6 +15,7 @@ from efb_qq_plugin_go_cqhttp import Utils
 from efb_qq_plugin_go_cqhttp.GoCQHttp import GoCQHttp
 from efb_qq_plugin_go_cqhttp.Utils import (
     CUSTOM_EMOJI_VENDOR_KEY,
+    QQ_STICKER_VENDOR_KEY,
     qq_emoji_list,
     qq_face_names,
 )
@@ -96,17 +97,29 @@ class FacePicturesTest(unittest.IsolatedAsyncioTestCase):
     def big_face(self):
         return {"type": "face", "data": {"id": str(BIG_FACE_ID), "type": "sticker"}}
 
-    async def test_market_face_gif_arrives_as_animation(self):
+    async def test_market_face_gif_arrives_as_animation_with_the_sticker_mark(self):
         (msg,) = await self.deliver([self.market_face(2)], {MARKET_URL: picture_bytes("GIF", frames=2)})
 
         self.assertEqual(msg.type, MsgType.Animation)
         self.assertEqual(msg.mime, "image/gif")
+        self.assertIs(msg.vendor_specific[QQ_STICKER_VENDOR_KEY], True)
 
-    async def test_market_face_png_arrives_as_image(self):
+    async def test_market_face_png_arrives_as_image_with_the_sticker_mark(self):
         (msg,) = await self.deliver([self.market_face(3)], {MARKET_URL: picture_bytes("PNG")})
 
         self.assertEqual(msg.type, MsgType.Image)
         self.assertEqual(msg.mime, "image/png")
+        self.assertIs(msg.vendor_specific[QQ_STICKER_VENDOR_KEY], True)
+
+    async def test_market_face_is_marked_when_only_the_second_download_works(self):
+        answers = [httpx.Response(503), httpx.Response(200, content=picture_bytes("GIF", frames=2))]
+        transport = httpx.MockTransport(lambda request: answers.pop(0))
+        client_class = httpx.AsyncClient
+        with patch.object(Utils.httpx, "AsyncClient", lambda **kw: client_class(transport=transport, **kw)):
+            (msg,) = await self.client.call_msg_decorator("mface", self.market_face(2)["data"])
+
+        self.assertEqual(answers, [])
+        self.assertIs(msg.vendor_specific[QQ_STICKER_VENDOR_KEY], True)
 
     async def test_market_face_failures_keep_the_name_text(self):
         for files in ({}, {MARKET_URL: b"<html>not found</html>"}):
