@@ -846,6 +846,9 @@ CUSTOM_EMOJI_VENDOR_KEY = "blueset.telegram.custom_emoji"
 # Set to True on the message of a picture that QQ marks as a sticker; the Telegram master then sends the picture as one.
 QQ_STICKER_VENDOR_KEY = "blueset.telegram.qq_sticker"
 
+# Which sticker of QQ's shop the message is: {"series": id of its series, "sticker": its own id}.
+QQ_SHOP_STICKER_VENDOR_KEY = "blueset.telegram.qq_shop_sticker"
+
 # When the message was originally sent (Unix time), if it is delivered late; the Telegram master then shows it.
 SOURCE_TIME_VENDOR_KEY = "blueset.telegram.source_time"
 

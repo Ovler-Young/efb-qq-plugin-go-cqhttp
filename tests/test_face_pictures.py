@@ -15,12 +15,15 @@ from efb_qq_plugin_go_cqhttp import Utils
 from efb_qq_plugin_go_cqhttp.GoCQHttp import GoCQHttp
 from efb_qq_plugin_go_cqhttp.Utils import (
     CUSTOM_EMOJI_VENDOR_KEY,
+    QQ_SHOP_STICKER_VENDOR_KEY,
     QQ_STICKER_VENDOR_KEY,
     qq_emoji_list,
     qq_face_names,
 )
 
 MARKET_URL = "https://gxh.vip.qq.com/club/item/parcel/item/ab/abcdef/raw300.gif"
+MARKET_STILL_URL = "https://gxh.vip.qq.com/club/item/parcel/item/ab/abcdef/300x300.png"
+MARKET_IDS = {"series": "204524", "sticker": "abcdef"}
 BIG_FACE_ID = 5
 APNG_URL = "https://koishi.js.org/QFace/assets/qq_emoji/5/apng/5.png"
 PNG_URL = "https://koishi.js.org/QFace/assets/qq_emoji/5/png/5.png"
@@ -87,8 +90,8 @@ class FacePicturesTest(unittest.IsolatedAsyncioTestCase):
             "type": "mface",
             "data": {
                 "emoji_id": "abcdef",
-                "emoji_package_id": "1",
-                "sub_type": sub_type,
+                "emoji_package_id": "204524",
+                "sub_type": str(sub_type),
                 "summary": "[谢谢老板]",
                 "url": MARKET_URL,
             },
@@ -98,18 +101,30 @@ class FacePicturesTest(unittest.IsolatedAsyncioTestCase):
         return {"type": "face", "data": {"id": str(BIG_FACE_ID), "type": "sticker"}}
 
     async def test_market_face_gif_arrives_as_animation_with_the_sticker_mark(self):
-        (msg,) = await self.deliver([self.market_face(2)], {MARKET_URL: picture_bytes("GIF", frames=2)})
+        (msg,) = await self.deliver([self.market_face(3)], {MARKET_URL: picture_bytes("GIF", frames=2)})
 
         self.assertEqual(msg.type, MsgType.Animation)
         self.assertEqual(msg.mime, "image/gif")
         self.assertIs(msg.vendor_specific[QQ_STICKER_VENDOR_KEY], True)
+        self.assertEqual(msg.vendor_specific[QQ_SHOP_STICKER_VENDOR_KEY], MARKET_IDS)
 
-    async def test_market_face_png_arrives_as_image_with_the_sticker_mark(self):
-        (msg,) = await self.deliver([self.market_face(3)], {MARKET_URL: picture_bytes("PNG")})
+    async def test_market_face_of_sub_type_2_is_read_from_the_still_picture(self):
+        (msg,) = await self.deliver([self.market_face(2)], {MARKET_STILL_URL: picture_bytes("PNG")})
 
         self.assertEqual(msg.type, MsgType.Image)
         self.assertEqual(msg.mime, "image/png")
         self.assertIs(msg.vendor_specific[QQ_STICKER_VENDOR_KEY], True)
+        self.assertEqual(msg.vendor_specific[QQ_SHOP_STICKER_VENDOR_KEY], MARKET_IDS)
+
+    async def test_market_face_in_a_merged_forward_loses_the_sticker_mark(self):
+        record = {"messages": [{"sender": {"nickname": "bob", "user_id": 2}, "message": [self.market_face(3)]}]}
+        with patch.object(self.client, "coolq_api_query", AsyncMock(return_value=record)):
+            sent = await self.deliver(
+                [{"type": "forward", "data": {"id": "res-1"}}], {MARKET_URL: picture_bytes("GIF", frames=2)}
+            )
+
+        (picture,) = [msg for msg in sent if msg.type == MsgType.Animation]
+        self.assertNotIn(QQ_STICKER_VENDOR_KEY, picture.vendor_specific)
 
     async def test_market_face_is_marked_when_only_the_second_download_works(self):
         answers = [httpx.Response(503), httpx.Response(200, content=picture_bytes("GIF", frames=2))]
@@ -121,13 +136,22 @@ class FacePicturesTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(answers, [])
         self.assertIs(msg.vendor_specific[QQ_STICKER_VENDOR_KEY], True)
 
-    async def test_market_face_failures_keep_the_name_text(self):
-        for files in ({}, {MARKET_URL: b"<html>not found</html>"}):
-            with self.subTest(files=files):
-                (msg,) = await self.deliver([{"type": "text", "data": {"text": "hi "}}, self.market_face(2)], files)
+    async def test_failed_market_face_is_a_message_of_its_own_with_name_and_url(self):
+        for sub_type, files, url in (
+            (3, {}, MARKET_URL),
+            (3, {MARKET_URL: b"<html>not found</html>"}, MARKET_URL),
+            (2, {}, MARKET_STILL_URL),
+        ):
+            with self.subTest(sub_type=sub_type, files=files):
+                text, face = await self.deliver(
+                    [{"type": "text", "data": {"text": "hi "}}, self.market_face(sub_type)], files
+                )
 
-                self.assertEqual(msg.type, MsgType.Text)
-                self.assertEqual(msg.text, "hi [谢谢老板]")
+                self.assertEqual(text.text, "hi ")
+                self.assertNotIn(QQ_SHOP_STICKER_VENDOR_KEY, text.vendor_specific)
+                self.assertEqual((face.type, face.text, face.filename), (MsgType.Text, "[谢谢老板]", "abcdef"))
+                self.assertEqual(face.vendor_specific["qq_image_url"], url)
+                self.assertEqual(face.vendor_specific[QQ_SHOP_STICKER_VENDOR_KEY], MARKET_IDS)
 
     async def test_animated_big_face_arrives_as_animated_gif(self):
         (msg,) = await self.deliver([self.big_face()], {APNG_URL: picture_bytes("PNG", frames=3)})
