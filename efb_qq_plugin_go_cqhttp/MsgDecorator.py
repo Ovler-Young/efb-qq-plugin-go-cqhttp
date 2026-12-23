@@ -3,6 +3,7 @@ import base64
 import html
 import json
 import logging
+import re
 import sys
 import tempfile
 from urllib.parse import parse_qs, urlparse
@@ -45,6 +46,11 @@ QQ_STICKER_SUBTYPES = frozenset({1, 2, 3, 4, 7, 9, 10, 13})
 # event again when it is not answered within its own timeout (300 s in the setup measured), and the messages still have
 # to be sent in what is left of that.
 ALBUM_UPLOAD_TIMEOUT = 120
+
+# Seconds for reading the list of an upload, which leaves the 95 for the pictures, and between two reads of it. The QQ
+# client gives up a read after 20 seconds and then answers with what it has.
+ALBUM_LIST_TIMEOUT = 25
+ALBUM_LIST_PAUSE = 2
 
 
 def _apng_to_gif(path: str) -> "IO | None":
@@ -418,6 +424,35 @@ class QQMsgProcessor:
         efb_msg.text = data["data"]
         return [efb_msg]
 
+    async def _album_upload_items(self, group, album, batch, count):
+        """What QQ lists of a group album upload. Right after the card the last pictures can still be missing, so the list
+        is read again until it has `count` of them (0 if that is not known) or the time is up."""
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + ALBUM_LIST_TIMEOUT
+        items, error = [], None
+        while True:
+            try:
+                query = self.inst.coolq_api_query(
+                    "get_group_album_upload", group_id=int(group), album_id=album, batch_id=batch
+                )
+                upload = await asyncio.wait_for(query, deadline - loop.time())
+                items = max(items, [item for item in upload["items"] if item.get("url")], key=len)
+            except Exception as e:  # noqa: BLE001 - the next read may work, and what is there still has to be sent
+                error = e
+            if 0 < count <= len(items):
+                return items
+            if loop.time() + ALBUM_LIST_PAUSE >= deadline:
+                # EFB prints only errors by default, and missing pictures have to leave a trace.
+                self.logger.error(
+                    "Group album upload %s: %d of %s pictures listed, last error: %r",
+                    batch,
+                    len(items),
+                    count or "?",
+                    error,
+                )
+                return items
+            await asyncio.sleep(ALBUM_LIST_PAUSE)
+
     async def _album_upload_pictures(self, feed, chat):
         """The pictures and videos of a group album upload in album order, as far as they can be had in time."""
         query = parse_qs(urlparse(feed.get("jumpUrl", "")).query)
@@ -425,6 +460,8 @@ class QQMsgProcessor:
         # Card fields are supplied by the sender. Only read the albums of the group the card is in.
         if chat is None or chat.uid != f"group_{group}":
             return []
+        stated = re.search(r"\d+", feed.get("forwardMessage", ""))
+        count = int(stated[0]) if stated else 0
         pictures = {}
         slots = asyncio.Semaphore(4)
 
@@ -438,10 +475,7 @@ class QQMsgProcessor:
                 pictures[number] = picture
 
         async def read():
-            upload = await self.inst.coolq_api_query(
-                "get_group_album_upload", group_id=int(group), album_id=album, batch_id=batch
-            )
-            items = [item for item in upload["items"] if item.get("url")]
+            items = await self._album_upload_items(group, album, batch, count)
             fetches = (fetch(number, item) for number, item in enumerate(items))
             errors = [error for error in await asyncio.gather(*fetches, return_exceptions=True) if error]
             if errors:
