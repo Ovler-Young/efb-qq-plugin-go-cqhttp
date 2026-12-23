@@ -112,6 +112,10 @@ class GroupAlbumUploadTest(unittest.IsolatedAsyncioTestCase):
         self.client.msg_decorator = QQMsgProcessor(self.client)
         self.client.coolq_api_query = AsyncMock(return_value={"items": [self.item(n) for n in range(4)]})
         self.download = AsyncMock(side_effect=picture_file)
+        for name, seconds in (("ALBUM_LIST_TIMEOUT", 0.2), ("ALBUM_LIST_PAUSE", 0.01)):
+            patcher = patch(f"{MODULE}.{name}", seconds)
+            patcher.start()
+            self.addCleanup(patcher.stop)
 
     @staticmethod
     def item(number, kind="image"):
@@ -166,6 +170,43 @@ class GroupAlbumUploadTest(unittest.IsolatedAsyncioTestCase):
                     "get_group_album_upload", group_id=1, album_id="V6*a.b!", batch_id="2147483671"
                 )
 
+    async def test_the_list_is_read_until_it_has_as_many_pictures_as_the_card_says(self):
+        short, whole = ({"items": [self.item(n) for n in range(count)]} for count in (3, 4))
+        no_address = {"items": [*short["items"], {**self.item(3), "url": ""}]}
+        failure = CoolQAPIFailureException("GET_GROUP_ALBUM_UPLOAD_ERROR")
+        answers = {
+            "complete at once": [whole],
+            "complete at the second read": [short, whole],
+            "last one without an address at first": [no_address, whole],
+            "nothing at first": [failure, whole],
+            "a read fails in between": [short, failure, whole],
+        }
+        for name, answer in answers.items():
+            with self.subTest(name):
+                self.client.coolq_api_query = AsyncMock(side_effect=answer)
+                messages = await self.deliver()
+
+                self.assertEqual([m.filename for m in messages[1:]], self.names(0, 1, 2, 3))
+                self.assertEqual(self.client.coolq_api_query.await_count, len(answer))
+
+    async def test_a_list_that_stays_short_is_sent_when_the_time_is_up(self):
+        short = {"items": [self.item(n) for n in range(3)]}
+
+        async def hangs_after_the_first(*_, **__):
+            if self.client.coolq_api_query.await_count > 1:
+                await asyncio.Event().wait()
+            return short
+
+        for name, answer in {"three for good": lambda *_, **__: short, "then no answer": hangs_after_the_first}.items():
+            with self.subTest(name), self.assertLogs(level="ERROR") as logs:
+                self.client.coolq_api_query = AsyncMock(side_effect=answer)
+                messages = await self.deliver()
+
+                self.assertEqual([m.filename for m in messages[1:]], self.names(0, 1, 2))
+                self.assertEqual(messages[0].text, self.text)
+                self.assertIn("3 of 4 pictures", logs.output[0])
+                self.assertGreater(self.client.coolq_api_query.await_count, 1)
+
     async def test_a_failed_download_leaves_the_others_with_count_and_link(self):
         for failure in (None, RuntimeError("unexpected")):
             with self.subTest(failure=failure):
@@ -202,12 +243,12 @@ class GroupAlbumUploadTest(unittest.IsolatedAsyncioTestCase):
 
         answers = {
             "action missing": CoolQAPIFailureException("API_NOT_FOUND"),
-            "client offline": [None],
-            "empty list": [{"items": []}],
+            "client offline": lambda *_, **__: None,
+            "empty list": lambda *_, **__: {"items": []},
             "no answer": hang,
         }
         for name, answer in answers.items():
-            with self.subTest(name), patch(f"{MODULE}.ALBUM_UPLOAD_TIMEOUT", 0.05):
+            with self.subTest(name):
                 self.download.reset_mock()
                 self.client.coolq_api_query = AsyncMock(side_effect=answer)
                 (message,) = await self.deliver()

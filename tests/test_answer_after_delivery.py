@@ -180,7 +180,7 @@ class AnswerAfterDeliveryTest(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual([(m.text, m.author.display_name) for m in self.delivered], [("hello", "bob")])
                 self.assertEqual(self.client.stranger_dict, {})
 
-    async def test_an_album_read_that_hangs_does_not_delay_another_chat(self):
+    async def test_an_album_read_that_hangs_does_not_delay_other_messages(self):
         self.release.set()
         self.api["get_group_list"].append({"group_id": 2, "group_name": "other"})
         reading, answer = asyncio.Event(), asyncio.Event()
@@ -197,11 +197,15 @@ class AnswerAfterDeliveryTest(unittest.IsolatedAsyncioTestCase):
             "jumpUrl": f"mqzone://arouse/groupalbum/feeddetail?groupid={GROUP}&albumid=a&batchid=1",
         }
         card = {"app": "com.tencent.feed.lua", "bizsrc": "group_album.upload", "meta": {"feed": feed}}
-        with patch.object(self.client, "coolq_api_query", query):
+        only_one_read = patch("efb_qq_plugin_go_cqhttp.MsgDecorator.ALBUM_LIST_PAUSE", 60)
+        with patch.object(self.client, "coolq_api_query", query), only_one_read:
             album = asyncio.create_task(self.post(message=[{"type": "json", "data": {"data": json.dumps(card)}}]))
             await asyncio.wait_for(reading.wait(), 5)
-            self.assertEqual(await self.post(timeout=2, group_id=2, message_id=8), 204)
-            self.assertEqual([(m.chat.uid, m.text) for m in self.delivered], [("group_2", "hello")])
+            for group in (2, GROUP):
+                self.assertEqual(await self.post(timeout=2, group_id=group, message_id=8), 204)
+            self.assertEqual(
+                [(m.chat.uid, m.text) for m in self.delivered], [("group_2", "hello"), ("group_1", "hello")]
+            )
             answer.set()
             self.assertEqual(await album, 204)
-        self.assertEqual([m.chat.uid for m in self.delivered], ["group_2", "group_1"])
+        self.assertEqual([m.chat.uid for m in self.delivered], ["group_2", "group_1", "group_1"])
