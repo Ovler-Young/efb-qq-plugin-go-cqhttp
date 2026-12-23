@@ -230,7 +230,6 @@ class GoCQHttp(BaseClient):
             + `face`: Set `main_text` to the corresponding emoji; a big face (`type=sticker`) becomes a picture.
                     A small face that has a Telegram custom emoji gets that sticker's own emoji as `main_text`
                     and its range goes to `emoji_list`
-            + `mface`: market face as a picture, or `main_text` with its name when it cannot be had
             + `sface`: Set `main_text` to ❓
             + `at`: get the card name of the user in the group, and set `main_text` to `@card_name`
                     Store the dict ((startPosition, endPosition), chat) to `at_list`
@@ -262,10 +261,6 @@ class GoCQHttp(BaseClient):
                         main_text = qq_emoji_list[qq_face]
                     else:
                         main_text = qq_face_names.get(qq_face, "\u2753")  # ❓
-            elif msg_type == "mface":
-                messages.extend(await self.call_msg_decorator("mface", msg_data, chat))
-                if not messages:
-                    main_text = msg_data.get("summary") or "[Market face]"
             elif msg_type == "sface":
                 main_text = "\u2753"  # ❓
             elif msg_type == "at":

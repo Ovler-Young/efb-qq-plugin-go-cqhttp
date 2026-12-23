@@ -17,6 +17,7 @@ from PIL import Image
 from .image_cache import md5_of_file
 from .Utils import (
     CUSTOM_EMOJI_VENDOR_KEY,
+    QQ_SHOP_STICKER_VENDOR_KEY,
     QQ_STICKER_VENDOR_KEY,
     cached_image,
     cq_get_image,
@@ -171,13 +172,22 @@ class QQMsgProcessor:
         return None
 
     async def qq_mface_wrapper(self, data, chat: Chat = None):
-        """Market face as a picture marked as a sticker; empty list when it cannot be had (caller keeps the text)."""
-        if not data.get("url"):
-            return []
-        picture = await self._qq_picture(data["url"], str(data.get("emoji_id", "mface")), chat)
-        if picture:
-            picture.vendor_specific[QQ_STICKER_VENDOR_KEY] = True
-        return [picture] if picture else []
+        """Market face as a picture marked as a sticker, or its name and the picture's URL when it cannot be had."""
+        emoji_id = str(data.get("emoji_id", "mface"))
+        url = data.get("url", "")
+        if str(data.get("sub_type")) == "2":  # QQ has only a still picture of these
+            url = url.replace("raw300.gif", "300x300.png")
+        efb_msg = await self._qq_picture(url, emoji_id, chat)
+        if efb_msg:
+            efb_msg.vendor_specific[QQ_STICKER_VENDOR_KEY] = True
+        else:
+            efb_msg = Message(type=MsgType.Text, text=data.get("summary") or "[Market face]", filename=emoji_id)
+            efb_msg.vendor_specific["qq_image_url"] = url
+        efb_msg.vendor_specific[QQ_SHOP_STICKER_VENDOR_KEY] = {
+            "series": data.get("emoji_package_id"),
+            "sticker": emoji_id,
+        }
+        return [efb_msg]
 
     async def qq_sticker_face_wrapper(self, data, chat: Chat = None):
         """Big face as an animation, or a picture when it has no animation; empty list when it cannot be had."""
