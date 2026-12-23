@@ -30,6 +30,15 @@ EVENT = {
     "sender": {"user_id": 10001, "nickname": "bob"},
 }
 MODULE = "efb_qq_plugin_go_cqhttp.GoCQHttp"
+NOTICE = "[暂不支持该消息类型，请用手机QQ查看]"
+
+
+def text(content):
+    return {"type": "text", "data": {"text": content}}
+
+
+def quote(content):
+    return {"type": "reply", "data": {"id": "1", "qq": "10001", "text": content}}
 
 
 class AnswerAfterDeliveryTest(unittest.IsolatedAsyncioTestCase):
@@ -125,6 +134,39 @@ class AnswerAfterDeliveryTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(await self.post(), 204)
         self.assertIn("CoolQDisconnectedException: gone", logs.output[0])
         self.assertEqual(self.delivered, [])
+
+    async def test_a_message_that_is_only_qqs_unsupported_notice_is_answered_and_held_back(self):
+        self.release.set()
+        mention = {"type": "at", "data": {"qq": "10001"}}
+        seq = {"message_seq": 6969}
+        for elements, changes, logged in (
+            ([text(NOTICE)], seq, "group_1/6969"),
+            ([quote("hi"), text(NOTICE)], seq, "group_1/6969"),
+            ([mention, text(" "), text(NOTICE)], seq, "group_1/6969"),
+            ([text(NOTICE)], {"message_type": "private", "sub_type": "friend"}, "private_10001/7"),
+            # A message fetched later is posted with the time it was sent at.
+            ([text(NOTICE)], {**seq, "time": 1765877871, "source_time": 1765877871}, "group_1/6969"),
+        ):
+            with self.subTest(elements=elements, changes=changes), self.assertLogs(MODULE, "ERROR") as logs:
+                self.assertEqual(await self.post(message=elements, **changes), 204)
+                self.assertEqual(self.delivered, [])
+                self.assertEqual(
+                    [record.getMessage() for record in logs.records],
+                    [f"Not forwarded, only QQ's unsupported-message notice: {logged}"],
+                )
+
+    async def test_the_unsupported_notice_with_anything_else_is_delivered(self):
+        self.release.set()
+        picture = {"type": "image", "data": {"file": "a.image"}}
+        for elements, delivered in (
+            ([text(f"look: {NOTICE}")], [f"look: {NOTICE}"]),
+            ([text(NOTICE), picture], [NOTICE, "[Image Source missing]"]),
+            ([quote(NOTICE), text("what?")], [f"「bob（bob）：{NOTICE}」\n- - - - - - - - - - - - - - -\nwhat?"]),
+        ):
+            with self.subTest(elements=elements):
+                self.delivered.clear()
+                self.assertEqual(await self.post(message=elements), 204)
+                self.assertEqual([message.text for message in self.delivered], delivered)
 
     async def test_a_name_qq_does_not_tell_is_taken_from_the_group_or_the_event(self):
         self.release.set()

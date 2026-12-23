@@ -68,6 +68,9 @@ from .Utils import (
 logging.getLogger("httpx").setLevel(logging.WARNING)
 logging.getLogger("aiocqhttp").setLevel(logging.WARNING)
 
+# What QQ sends in place of a message that this client cannot show.
+UNSUPPORTED_NOTICE = "[暂不支持该消息类型，请用手机QQ查看]"
+
 
 class GoCQHttp(BaseClient):
     """
@@ -454,6 +457,14 @@ class GoCQHttp(BaseClient):
                     chat: PrivateChat = await self.chat_manager.build_efb_chat_as_private(context)
                 else:
                     chat = await self.chat_manager.build_efb_chat_as_group(context)
+
+                text = "".join(element["data"]["text"] for element in msg_elements if element["type"] == "text")
+                kinds = {element["type"] for element in msg_elements}
+                if text.strip() == UNSUPPORTED_NOTICE and kinds <= {"text", "reply", "at"}:
+                    # EFB prints only errors by default, and a message that is held back has to leave a trace.
+                    number = context.get("message_seq", coolq_msg_id)
+                    self.logger.error("Not forwarded, only QQ's unsupported-message notice: %s/%s", chat.uid, number)
+                    return
 
                 # Handle author assignment - self-sent messages always use chat.self
                 if is_self_sent:
