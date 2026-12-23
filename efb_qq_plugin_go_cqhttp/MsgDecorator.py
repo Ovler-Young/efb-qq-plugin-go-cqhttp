@@ -40,10 +40,11 @@ QFACE_ASSET_URL = "https://koishi.js.org/QFace/assets/qq_emoji/{id}/{kind}/{id}.
 QQ_STICKER_SUBTYPES = frozenset({1, 2, 3, 4, 7, 9, 10, 13})
 
 
-# Seconds for reading a group album upload and downloading its pictures. The largest upload seen had 74 pictures, which
-# just fit at up to 3 seconds each and four at once. The QQ client posts an event again when it is not answered within
-# its own timeout (300 s in the setup measured), and the messages still have to be sent in what is left of that.
-ALBUM_UPLOAD_TIMEOUT = 60
+# Seconds for reading a group album upload and downloading its pictures. The largest upload seen had 74 pictures. At up
+# to 5 seconds each and four at once they take 95 seconds, and reading the list comes on top. The QQ client posts an
+# event again when it is not answered within its own timeout (300 s in the setup measured), and the messages still have
+# to be sent in what is left of that.
+ALBUM_UPLOAD_TIMEOUT = 120
 
 
 def _apng_to_gif(path: str) -> "IO | None":
