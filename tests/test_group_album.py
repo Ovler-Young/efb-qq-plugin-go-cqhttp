@@ -1,4 +1,5 @@
 import asyncio
+import hashlib
 import json
 import tempfile
 import unittest
@@ -16,9 +17,10 @@ from efb_qq_plugin_go_cqhttp.Utils import DownloadTooLargeError
 MODULE = "efb_qq_plugin_go_cqhttp.MsgDecorator"
 
 
-def picture_file():
+def picture_file(url):
+    """A picture of its own for each address."""
     photo = tempfile.NamedTemporaryFile()  # noqa: SIM115 - the message keeps it
-    Image.new("RGB", (2, 2)).save(photo, format="PNG")
+    Image.new("RGB", (2, 2), tuple(url[-3:].encode())).save(photo, format="PNG")
     photo.seek(0)
     return photo
 
@@ -109,7 +111,7 @@ class GroupAlbumUploadTest(unittest.IsolatedAsyncioTestCase):
         self.client = GoCQHttp.__new__(GoCQHttp)
         self.client.msg_decorator = QQMsgProcessor(self.client)
         self.client.coolq_api_query = AsyncMock(return_value={"items": [self.item(n) for n in range(4)]})
-        self.download = AsyncMock(side_effect=lambda url: picture_file())
+        self.download = AsyncMock(side_effect=picture_file)
 
     @staticmethod
     def item(number, kind="image"):
@@ -134,23 +136,32 @@ class GroupAlbumUploadTest(unittest.IsolatedAsyncioTestCase):
                 self.addCleanup(message.file.close)
         return messages
 
+    @staticmethod
+    def names(*paths):
+        """The names by which the image backup knows these pictures: the MD5 of their bytes, then .image."""
+        names = []
+        for path in paths:
+            with picture_file(f"http://qungz.photo.store.qq.com/{path}") as photo:
+                names.append(f"{hashlib.md5(photo.read()).hexdigest()}.image.png")
+        return names
+
     def downloaded(self):
         return [call.args[0].rpartition("/")[2] for call in self.download.await_args_list]
 
-    async def test_all_pictures_arrive_in_album_order_with_the_text_on_the_first(self):
+    async def test_all_pictures_arrive_in_album_order_after_the_text(self):
         async def slower_first(url):
             await asyncio.sleep(0.05 * (3 - int(url[-1])))
-            return picture_file()
+            return picture_file(url)
 
         self.download.side_effect = slower_first
         for count_text in ("上传4张图片", "上传0张图片"):
             with self.subTest(count_text=count_text):
                 messages = await self.deliver(count_text)
 
-                self.assertEqual([message.type for message in messages], [MsgType.Image] * 4)
-                self.assertEqual([m.filename for m in messages], [f"item{n}.png" for n in range(4)])
+                self.assertEqual([message.type for message in messages], [MsgType.Text] + [MsgType.Image] * 4)
+                self.assertEqual([m.filename for m in messages[1:]], self.names(0, 1, 2, 3))
                 self.assertIn(self.link, messages[0].text)
-                self.assertEqual([message.text for message in messages[1:]], [""] * 3)
+                self.assertEqual([message.text for message in messages[1:]], [""] * 4)
                 self.client.coolq_api_query.assert_awaited_with(
                     "get_group_album_upload", group_id=1, album_id="V6*a.b!", batch_id="2147483671"
                 )
@@ -162,27 +173,27 @@ class GroupAlbumUploadTest(unittest.IsolatedAsyncioTestCase):
                 async def first_fails(url, failure=failure):
                     if not url.endswith("/0"):
                         await asyncio.sleep(0.02)
-                        return picture_file()
+                        return picture_file(url)
                     if failure:
                         raise failure
 
                 self.download.side_effect = first_fails
                 messages = await self.deliver()
 
-                self.assertEqual([m.filename for m in messages], ["item1.png", "item2.png", "item3.png"])
-                self.assertEqual([m.text for m in messages], [self.text, "", ""])
+                self.assertEqual([m.filename for m in messages[1:]], self.names(1, 2, 3))
+                self.assertEqual([m.text for m in messages], [self.text, "", "", ""])
 
     async def test_pictures_not_there_in_time_are_left_out(self):
         async def third_hangs(url):
             if url.endswith("/2"):
                 await asyncio.Event().wait()
-            return picture_file()
+            return picture_file(url)
 
         self.download.side_effect = third_hangs
         with patch(f"{MODULE}.ALBUM_UPLOAD_TIMEOUT", 0.3):
             messages = await self.deliver()
 
-        self.assertEqual([m.filename for m in messages], ["item0.png", "item1.png", "item3.png"])
+        self.assertEqual([m.filename for m in messages[1:]], self.names(0, 1, 3))
         self.assertEqual(messages[0].text, self.text)
 
     async def test_the_card_arrives_as_it_is_when_the_album_cannot_be_read(self):
@@ -211,6 +222,7 @@ class GroupAlbumUploadTest(unittest.IsolatedAsyncioTestCase):
                 (message,) = await self.deliver(count_text, chat)
 
                 self.assertEqual(self.downloaded(), ["cover"])
+                self.assertEqual([message.filename], self.names("cover"))
                 self.assertIn(count_text, message.text)
                 self.client.coolq_api_query.assert_not_awaited()
 
@@ -220,5 +232,5 @@ class GroupAlbumUploadTest(unittest.IsolatedAsyncioTestCase):
         self.client.coolq_api_query.return_value = {"items": items}
         messages = await self.deliver("上传3个图片/视频")
 
-        self.assertEqual([message.type for message in messages], [MsgType.Image, MsgType.Video])
+        self.assertEqual([message.type for message in messages], [MsgType.Text, MsgType.Image, MsgType.Video])
         self.assertIn("上传3个图片/视频", messages[0].text)

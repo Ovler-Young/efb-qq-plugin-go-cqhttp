@@ -13,6 +13,7 @@ from ehforwarderbot import Chat, Message, MsgType
 from ehforwarderbot.message import LinkAttribute, LocationAttribute, Substitutions
 from PIL import Image
 
+from .image_cache import md5_of_file
 from .Utils import (
     CUSTOM_EMOJI_VENDOR_KEY,
     QQ_STICKER_VENDOR_KEY,
@@ -455,16 +456,21 @@ class QQMsgProcessor:
         title = meta["title"]
         if meta.get("desc"):
             title += "\n" + meta["desc"]
-        return await self._preview_card_messages(
+        messages = await self._preview_card_messages(
             "群相册", title, meta.get("preview", ""), meta.get("jumpUrl", ""), pictures
         )
+        for message in messages:
+            if message.type in (MsgType.Image, MsgType.Animation):
+                # The form QQ gives the pictures of a message. The image fallback middleware takes the MD5 from it.
+                md5 = await asyncio.to_thread(md5_of_file, message.path)
+                message.filename = f"{md5}.image.{message.mime.split('/')[1]}"
+        return messages
 
     async def _preview_card_messages(self, tag, title, preview, link, pictures=None):
         caption = f"【{tag}】\n\n{title}"
         text = "\n\n".join(filter(None, (caption, link)))
         if pictures:
-            pictures[0].text = text
-            return pictures
+            return [Message(type=MsgType.Text, text=text), *pictures]
 
         # Card fields are supplied by the sender. Only fetch QQ-hosted previews.
         url = urlparse(preview)
