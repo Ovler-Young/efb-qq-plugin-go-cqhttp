@@ -44,7 +44,9 @@ from .Exceptions import (
 from .MsgDecorator import QQMsgProcessor
 from .image_cache import ImageCacheIndex
 from .Utils import (
+    MESSAGE_PART_VENDOR_KEY,
     QQ_STICKER_VENDOR_KEY,
+    SENT_TIME_VENDOR_KEY,
     load_qq_face_map,
     qq_face_names,
     async_send_messages_to_master,
@@ -172,10 +174,9 @@ class GoCQHttp(BaseClient):
                 remark = str(from_user.get("remark", ""))
                 nickname = str(from_user.get("nickname", ""))
 
-                if not any((c.get("data", {}).get("text", "").strip()) for c in msg.get("content", [])) or (
-                    remark == nickname == "1094950020"
-                ):
-                    return {"data": {"text": ""}, "type": "text"}
+                # QQ gives this account for a sender it does not identify; their name is only in the bundle.
+                if remark == nickname == "1094950020":
+                    return {"data": {"text": f"{msg['sender']['nickname']}：\n"}, "type": "text"}
 
                 return {"data": {"text": f"{remark}（{nickname}）：\n"}, "type": "text"}
             else:
@@ -212,7 +213,10 @@ class GoCQHttp(BaseClient):
         async def message_element_wrapper(
             context: Dict[str, Any], msg_element: Dict[str, Any], chat: Chat
         ) -> Tuple[
-            str, List[Message], List[Tuple[Tuple[int, int], Union[Chat, ChatMember]]], List[Tuple[int, int, str]]
+            str,
+            List[tuple[int, Message]],
+            List[Tuple[Tuple[int, int], Union[Chat, ChatMember]]],
+            List[Tuple[int, int, str]],
         ]:
             """
             Handle a single `msg_element` from CoolQ.
@@ -230,6 +234,8 @@ class GoCQHttp(BaseClient):
             + `reply`: Set `main_text` with the customized information
             + `forward`: recursively called `message_elements_wrapper`
             + other: call `call_msg_decorator`.
+
+            Each message is returned with its position in `main_text`.
             """
 
             msg_type = msg_element["type"]
@@ -339,7 +345,7 @@ class GoCQHttp(BaseClient):
                     fmt_forward_msgs.insert(0, header_msg)
                     fmt_forward_msgs.append(footer_msg)
                     main_text, messages, _, emoji_list = await message_elements_wrapper(context, fmt_forward_msgs, chat)
-                    for forwarded in messages:
+                    for _, forwarded in messages:
                         forwarded.vendor_specific.pop(QQ_STICKER_VENDOR_KEY, None)
                 except Exception as e:
                     self.logger.warning(f"Failed to fetch forwarded message {msg_data.get('id')}: {e!r}")
@@ -347,16 +353,18 @@ class GoCQHttp(BaseClient):
                 return main_text, messages, [], emoji_list
             else:
                 messages.extend(await self.call_msg_decorator(msg_type, msg_data, chat))
-            return main_text, messages, at_list, emoji_list
+            return main_text, [(0, message) for message in messages], at_list, emoji_list
 
         async def message_elements_wrapper(
             context: Dict[str, Any], msg_elements: List[Dict[str, Any]], chat: Chat
-        ) -> Tuple[str, List[Message], Dict[Tuple[int, int], Union[Chat, ChatMember]], List[Tuple[int, int, str]]]:
+        ) -> Tuple[
+            str, List[tuple[int, Message]], Dict[Tuple[int, int], Union[Chat, ChatMember]], List[Tuple[int, int, str]]
+        ]:
             """
             Iterate through `msg_elements` and call `message_element_wrapper` for each element.
             """
 
-            messages: List[Message] = []
+            messages: List[tuple[int, Message]] = []
             main_text: str = ""
             at_dict: Dict[Tuple[int, int], Union[Chat, ChatMember]] = {}
             emoji_list: List[Tuple[int, int, str]] = []
@@ -377,7 +385,7 @@ class GoCQHttp(BaseClient):
                     (start + main_text_len, end + main_text_len, cid) for start, end, cid in sub_emoji_list
                 )
                 main_text += sub_main_text
-                messages.extend(sub_messages)
+                messages.extend((position + main_text_len, message) for position, message in sub_messages)
             return main_text, messages, at_dict, emoji_list
 
         @self.coolq_bot.on_message
@@ -478,12 +486,8 @@ class GoCQHttp(BaseClient):
 
                 main_text, messages, at_dict, emoji_list = await message_elements_wrapper(context, msg_elements, chat)
 
-                if main_text != "":
-                    messages.append(self.msg_decorator.qq_text_simple_wrapper(main_text, at_dict, emoji_list))
-                for i in range(len(messages)):
-                    if not isinstance(messages[i], Message):
-                        continue
-                    efb_msg: Message = messages[i]
+                parts = self.msg_decorator.qq_text_cut_wrapper(main_text, messages, at_dict, emoji_list)
+                for i, efb_msg in enumerate(parts):
                     efb_msg.uid = (
                         f"{chat.uid.split('_')[-1]}_{coolq_msg_id}_{i}"
                         if i > 0
@@ -492,6 +496,14 @@ class GoCQHttp(BaseClient):
                     efb_msg.chat = chat
                     efb_msg.author = author
                     set_source_time(efb_msg, context)
+                    if "time" in context:
+                        efb_msg.vendor_specific[SENT_TIME_VENDOR_KEY] = context["time"]
+                    if len(parts) > 1:
+                        efb_msg.vendor_specific[MESSAGE_PART_VENDOR_KEY] = {
+                            "id": coolq_msg_id,
+                            "number": i + 1,
+                            "total": len(parts),
+                        }
                     # if qq_uid != '80000000':
 
                     # Append discuss group into group list

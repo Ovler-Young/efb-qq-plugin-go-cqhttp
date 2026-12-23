@@ -297,6 +297,25 @@ class QQMsgProcessor:
             efb_msg.vendor_specific[CUSTOM_EMOJI_VENDOR_KEY] = list(emoji_list)
         return efb_msg
 
+    def qq_text_cut_wrapper(self, text: str, messages: list, ats: dict, emoji_list: list):
+        """
+        Cut `text` at the (position, message) pairs in `messages`, and return the pieces and the messages in order.
+
+        A piece next to a message is left out if it is only white space.
+        """
+        parts = []
+        start = 0
+        for position, message in [*messages, (len(text), None)]:
+            piece = text[start:position]
+            if piece.strip() or (piece and not messages):
+                piece_ats = {(a - start, b - start): chat for (a, b), chat in ats.items() if start <= a < position}
+                piece_emoji = [(a - start, b - start, cid) for a, b, cid in emoji_list if start <= a < position]
+                parts.append(self.qq_text_simple_wrapper(piece, piece_ats, piece_emoji))
+            if isinstance(message, Message):
+                parts.append(message)
+            start = position
+        return parts
+
     def coolq_code_at_wrapper(self, uid):
         return "[CQ:at,qq={}]".format(uid)
 
