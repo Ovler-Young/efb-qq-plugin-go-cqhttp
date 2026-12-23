@@ -171,10 +171,12 @@ class QQMsgProcessor:
         return None
 
     async def qq_mface_wrapper(self, data, chat: Chat = None):
-        """Market face as a picture; an empty list when it cannot be had (the caller keeps the text)."""
+        """Market face as a picture marked as a sticker; empty list when it cannot be had (caller keeps the text)."""
         if not data.get("url"):
             return []
         picture = await self._qq_picture(data["url"], str(data.get("emoji_id", "mface")), chat)
+        if picture:
+            picture.vendor_specific[QQ_STICKER_VENDOR_KEY] = True
         return [picture] if picture else []
 
     async def qq_sticker_face_wrapper(self, data, chat: Chat = None):
