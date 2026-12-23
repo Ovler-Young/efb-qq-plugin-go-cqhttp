@@ -112,6 +112,14 @@ class QQMsgProcessor:
             placeholder.text = f"[Image exceeds size limit ({mb} MB). Not auto-downloaded]\n{data.get('url','')}"
             return [placeholder]
 
+        # A failed download is marked too: the image fallback middleware may still put the picture into its message.
+        try:
+            is_sticker = int(data.get("subType", 0)) in QQ_STICKER_SUBTYPES
+        except (TypeError, ValueError):
+            is_sticker = False
+        if is_sticker and data.get("type", "") != "flash":
+            efb_msg.vendor_specific[QQ_STICKER_VENDOR_KEY] = True
+
         if efb_file is None:
             efb_msg.type = MsgType.Text
             if data.get("file"):
@@ -142,12 +150,6 @@ class QQMsgProcessor:
         efb_msg.mime = mime
         if "gif" in mime:
             efb_msg.type = MsgType.Animation
-        try:
-            is_sticker = int(data.get("subType", 0)) in QQ_STICKER_SUBTYPES
-        except (TypeError, ValueError):
-            is_sticker = False
-        if is_sticker and data.get("type", "") != "flash":
-            efb_msg.vendor_specific[QQ_STICKER_VENDOR_KEY] = True
         return [efb_msg]
 
     async def _qq_picture(self, url: str, name: str, chat: Chat = None) -> "Message | None":
