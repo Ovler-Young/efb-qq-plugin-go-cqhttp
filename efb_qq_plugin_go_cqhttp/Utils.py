@@ -4,6 +4,8 @@ import hashlib
 import json
 import logging
 import re
+import subprocess
+import sys
 import tempfile
 import time
 import urllib.parse
@@ -13,12 +15,12 @@ from pathlib import Path
 from typing import IO, Any, Dict, Optional, Union
 
 import httpx
-import pilk
 import pydub
 from ehforwarderbot import Message, coordinator
 
 logger = logging.getLogger(__name__)
 _QQ_MEDIA_HOST = "multimedia.nt.qq.com.cn"
+_SILK_DECODE_SECONDS = 30
 
 # created by JogleLew and jqqqqqqqqqq, optimized based on Tim's emoji support, updated by xzsk2 to mobileqq v8.8.11
 qq_emoji_list = {
@@ -1508,7 +1510,14 @@ async def download_voice(voice_url: str):
         origin_file.seek(0)
         if b"#!SILK_V3" in silk_header:
             with tempfile.NamedTemporaryFile() as pcm_file:
-                await asyncio.to_thread(pilk.decode, origin_file.name, pcm_file.name)
+                # pilk aborts its whole process on a damaged file, so it gets one of its own.
+                decode = "import sys, pilk; pilk.decode(*sys.argv[1:])"
+                await asyncio.to_thread(
+                    subprocess.run,
+                    [sys.executable, "-c", decode, origin_file.name, pcm_file.name],
+                    check=True,
+                    timeout=_SILK_DECODE_SECONDS,
+                )
                 audio_file = tempfile.NamedTemporaryFile()
                 audio_segment = await asyncio.to_thread(
                     pydub.AudioSegment.from_raw,
