@@ -4,6 +4,7 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx
@@ -66,6 +67,8 @@ class FacePicturesTest(unittest.IsolatedAsyncioTestCase):
         self.client.chat_manager.build_efb_chat_as_private = AsyncMock(return_value=chat)
         self.client.get_user_info = AsyncMock(return_value={"remark": "alice", "nickname": "alice"})
         self.client._qq_face_map = {}
+        self.saved_stickers = {}
+        self.master = SimpleNamespace(db=SimpleNamespace(get_qq_sticker=self.saved_stickers.get))
 
     async def deliver(self, elements, files):
         sent = []
@@ -78,7 +81,7 @@ class FacePicturesTest(unittest.IsolatedAsyncioTestCase):
         }
         with (
             patch("efb_qq_plugin_go_cqhttp.MsgDecorator.cq_get_image", download_of(files)),
-            patch.object(coordinator, "master", MagicMock(), create=True),
+            patch.object(coordinator, "master", self.master, create=True),
             patch("efb_qq_plugin_go_cqhttp.GoCQHttp.async_send_messages_to_master", AsyncMock(side_effect=sent.append)),
         ):
             await self.handlers["message"](context)
@@ -116,7 +119,26 @@ class FacePicturesTest(unittest.IsolatedAsyncioTestCase):
         self.assertIs(msg.vendor_specific[QQ_STICKER_VENDOR_KEY], True)
         self.assertEqual(msg.vendor_specific[QQ_SHOP_STICKER_VENDOR_KEY], MARKET_IDS)
 
+    async def test_market_face_that_the_master_has_is_its_name_without_a_download(self):
+        self.saved_stickers["abcdef"] = SimpleNamespace(file_id="file")
+        with patch.object(self.client.msg_decorator, "qq_image_wrapper", AsyncMock()) as download:
+            text, face = await self.deliver([{"type": "text", "data": {"text": "hi "}}, self.market_face(3)], {})
+
+        download.assert_not_called()
+        self.assertEqual((text.text, face.type, face.text), ("hi ", MsgType.Text, "[谢谢老板]"))
+        self.assertEqual(face.vendor_specific[QQ_SHOP_STICKER_VENDOR_KEY], MARKET_IDS)
+        self.assertNotIn("qq_image_url", face.vendor_specific)
+
+    async def test_market_face_is_downloaded_when_the_master_has_no_sticker_to_send(self):
+        self.saved_stickers["abcdef"] = SimpleNamespace(file_id=None)
+        for master in (self.master, SimpleNamespace()):
+            with self.subTest(master=master):
+                self.master = master
+                (msg,) = await self.deliver([self.market_face(3)], {MARKET_URL: picture_bytes("GIF", frames=2)})
+                self.assertEqual(msg.type, MsgType.Animation)
+
     async def test_market_face_in_a_merged_forward_loses_the_sticker_mark(self):
+        self.saved_stickers["abcdef"] = SimpleNamespace(file_id="file")
         record = {"messages": [{"sender": {"nickname": "bob", "user_id": 2}, "message": [self.market_face(3)]}]}
         with patch.object(self.client, "coolq_api_query", AsyncMock(return_value=record)):
             sent = await self.deliver(

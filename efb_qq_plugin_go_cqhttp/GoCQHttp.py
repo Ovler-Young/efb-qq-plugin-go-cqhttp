@@ -349,6 +349,9 @@ class GoCQHttp(BaseClient):
                     footer_msg = {"data": {"text": "合并转发消息结束"}, "type": "text"}
                     fmt_forward_msgs.insert(0, header_msg)
                     fmt_forward_msgs.append(footer_msg)
+                    for element in fmt_forward_msgs:
+                        if element["type"] == "mface":
+                            element["data"]["in_forward"] = True
                     wrapped = [await message_element_wrapper(context, element, chat) for element in fmt_forward_msgs]
                     main_text, messages, _, emoji_list = join_elements(wrapped)
                     parts = self.msg_decorator.qq_text_cut_wrapper(main_text, messages, {}, emoji_list)
