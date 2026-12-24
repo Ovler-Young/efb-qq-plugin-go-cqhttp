@@ -13,7 +13,7 @@ from typing import IO, TYPE_CHECKING
 
 import httpx
 import magic
-from ehforwarderbot import Chat, Message, MsgType
+from ehforwarderbot import Chat, Message, MsgType, coordinator
 from ehforwarderbot.message import LinkAttribute, LocationAttribute, Substitutions
 from PIL import Image
 
@@ -276,18 +276,29 @@ class QQMsgProcessor:
             picture.file.close()
         return None
 
+    async def _is_saved_sticker(self, emoji_id: str) -> bool:
+        """Whether the Telegram master has this market face as a sticker, which it then sends for the name alone."""
+        try:
+            row = await asyncio.to_thread(coordinator.master.db.get_qq_sticker, emoji_id)
+        except Exception:  # also a master that saves no stickers
+            self.logger.debug("Market face %s was not looked up", emoji_id, exc_info=True)
+            return False
+        return bool(row and row.file_id)
+
     async def qq_mface_wrapper(self, data, chat: Chat = None):
-        """Market face as a picture marked as a sticker, or its name and the picture's URL when it cannot be had."""
+        """Market face as a marked picture, as its name and the picture's URL if that fails, or as a saved one's name."""
         emoji_id = str(data.get("emoji_id", "mface"))
         url = data.get("url", "")
         if str(data.get("sub_type")) == "2":  # QQ has only a still picture of these
             url = url.replace("raw300.gif", "300x300.png")
-        efb_msg = await self._qq_picture(url, emoji_id, chat)
+        saved = not data.get("in_forward") and await self._is_saved_sticker(emoji_id)
+        efb_msg = None if saved else await self._qq_picture(url, emoji_id, chat)
         if efb_msg:
             efb_msg.vendor_specific[QQ_STICKER_VENDOR_KEY] = True
         else:
             efb_msg = Message(type=MsgType.Text, text=data.get("summary") or "[Market face]", filename=emoji_id)
-            efb_msg.vendor_specific["qq_image_url"] = url
+            if not saved:
+                efb_msg.vendor_specific["qq_image_url"] = url
         efb_msg.vendor_specific[QQ_SHOP_STICKER_VENDOR_KEY] = {
             "series": data.get("emoji_package_id"),
             "sticker": emoji_id,
