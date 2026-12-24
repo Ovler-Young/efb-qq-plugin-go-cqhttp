@@ -6,9 +6,11 @@ import logging
 import re
 import sys
 import tempfile
-from urllib.parse import parse_qs, urlparse
+from datetime import datetime, timedelta, timezone
+from urllib.parse import parse_qs, unquote, urlparse
 from typing import IO, TYPE_CHECKING
 
+import httpx
 import magic
 from ehforwarderbot import Chat, Message, MsgType
 from ehforwarderbot.message import LinkAttribute, LocationAttribute, Substitutions
@@ -25,6 +27,8 @@ from .Utils import (
     download_voice,
     download_file_with_limit,
     DownloadTooLargeError,
+    qq_emoji_list,
+    qq_face_names,
     retry_image_by_md5,
     without_rkey,
 )
@@ -53,6 +57,31 @@ ALBUM_UPLOAD_TIMEOUT = 120
 ALBUM_LIST_TIMEOUT = 25
 ALBUM_LIST_PAUSE = 2
 
+# Seconds for reading a shared QQ Zone post and downloading its pictures and videos.
+ZONE_POST_TIMEOUT = 60
+
+# What QQ Zone puts into the text of a post for a face, a mention and a link.
+ZONE_TOKEN = re.compile(
+    r"\[em\]e(?P<face>\d+)\[/em\]"
+    r"|@\{uin:\d+,nick:(?P<nick>[^}]*?)(?:,who:\d+)?\}"
+    r"|\{url:(?P<url>[^}]*?),text:(?P<label>[^}]*)\}"
+)
+
+# QQ Zone's face codes: the first and last of a range, and the QQ face id or the emoji of the first. The others follow
+# in order.
+# fmt: off
+ZONE_FACES = (
+    (100, 100, 14), (101, 113, 1), (115, 116, 15), (118, 139, 18), (140, 155, 97), (163, 164, 63), (166, 167, 66),
+    (178, 178, 49), (179, 182, 76), (183, 189, 118), (241, 293, 171), (299, 311, 229), (10262, 10524, 262),
+    (7023, 7023, "😭"), (400077, 400100, "🌂"), (400115, 400115, "🌸"), (400116, 400182, "🌹"),
+    (400184, 400188, "🎀"), (400197, 400198, "🎈"), (400213, 400233, "🎤"), (400271, 400281, "🏠"),
+    (400302, 400350, "🐎"), (400432, 400453, "👑"), (400610, 400644, "💈"), (400655, 400726, "💰"),
+    (400748, 400790, "🔑"), (400823, 400873, "😁"), (400938, 400961, "🚀"), (400979, 400993, "🚤"),
+    (401137, 401137, "✨"), (401148, 401148, "❤"), (401162, 401162, "⭐"), (402399, 402399, "🥰"),
+    (402404, 402404, "🥺"), (402650, 402650, "♾"),
+)
+# fmt: on
+
 
 def _apng_to_gif(path: str) -> "IO | None":
     """Return a looping GIF with the frames of the animated PNG at `path`, or None if it is not animated."""
@@ -76,6 +105,76 @@ def _apng_to_gif(path: str) -> "IO | None":
         gif.close()
         raise
     return gif
+
+
+def _is_qq_url(url: str) -> bool:
+    parts = urlparse(url)
+    return parts.scheme in ("http", "https") and parts.netloc.lower().endswith((".qq.com", ".qpic.cn"))
+
+
+def _zone_post_link(meta: dict) -> str:
+    """The address of the public page of the post on a QQ Zone card."""
+    query = parse_qs(urlparse(meta.get("pcJumpUrl") or meta["jumpUrl"]).query)
+    post = query.get("i", [""])[0]  # not on every card; the page opens without it
+    tag, uin = (query.get(key, query.get(other, [""]))[0] for key, other in (("sharetag", "ciphertext"), ("u", "uw")))
+    # Card fields are supplied by the sender. Only values of the right form go into the address, which is always QQ's.
+    if not re.fullmatch(r"([0-9a-f]{24})?/[0-9A-Fa-f-]{32,36}/[0-9]{5,11}", f"{post}/{tag}/{uin}"):
+        raise ValueError("no link to a post on the card")
+    return f"https://mobile.qzone.qq.com/l?a=311&i={post}&sharetag={tag}&u={uin}&sg=84&g=1502"
+
+
+async def _read_zone_post(link: str) -> dict:
+    """The post on the public page at `link`, read without a login."""
+    async with httpx.AsyncClient(follow_redirects=True, timeout=ZONE_POST_TIMEOUT) as client:
+        response = await client.get(link)
+    page = response.text
+    start = re.search(r"var FrontPage\s*=\s*\{.*?\bdata\s*:\s*(?=\{)", page, re.DOTALL)
+    if not start:
+        reason = "QQ asks for a login" if "登录" in page else "no post on the page"
+        raise ValueError(f"{reason}, HTTP {response.status_code}")
+    answer, _ = json.JSONDecoder().raw_decode(page, start.end())
+    if answer.get("ret"):
+        raise ValueError(f"QQ answers {answer['ret']} {answer.get('message')}")
+    return answer["data"]
+
+
+def _zone_token_text(token: "re.Match") -> str:
+    """A face, mention or link of a QQ Zone post as plain text."""
+    if token["face"]:
+        code = int(token["face"])
+        for first, last, face in ZONE_FACES:
+            if first <= code <= last:
+                if isinstance(face, str):
+                    return chr(ord(face) + code - first)
+                face_id = face + code - first
+                return qq_emoji_list.get(face_id) or qq_face_names.get(face_id, "[表情]")
+        return "[表情]"
+    if token["nick"] is not None:
+        return "@" + unquote(token["nick"])
+    url, label = unquote(token["url"]), unquote(token["label"])
+    if urlparse(url).netloc == "www.urlshare.cn":  # QQ's page for checking a link, which has the link in its address
+        url = parse_qs(urlparse(url).query).get("url", [url])[0]
+    return url if label == url else f"{label} {url}"
+
+
+def _zone_post_content(post: dict) -> "tuple[str, list[dict]]":
+    """The text of a QQ Zone post, and its pictures and videos. A repost is followed by the original."""
+    time = datetime.fromtimestamp(post["cell_comm"]["time"], timezone(timedelta(hours=8)))
+    texts, blocks, items = [], [], []
+    for part in filter(None, (post, post.get("cell_original"))):
+        name = ((part.get("cell_userinfo") or {}).get("user") or {}).get("nickname", "")
+        texts.append(ZONE_TOKEN.sub(_zone_token_text, (part.get("cell_summary") or {}).get("summary") or ""))
+        blocks += [f"【QQ空间】{name} {time:%Y-%m-%d %H:%M:%S}" if part is post else f"【转发】{name}", texts[-1]]
+        if part.get("cell_video"):
+            items.append({"type": "video", "url": part["cell_video"].get("videourl"), "id": "qzone"})
+        for picture in (part.get("cell_pic") or {}).get("picdata") or []:
+            video = (picture.get("videodata") or {}).get("videourl")
+            # "1" is the full size, and the only one a GIF has
+            url = video or picture["photourl"]["1"]["url"]
+            items.append({"type": "video" if video else "image", "url": url, "id": "qzone"})
+    if not items and not any(texts):
+        raise ValueError("no text or pictures in the post")
+    return "\n\n".join(filter(None, blocks)), items
 
 
 class QQMsgProcessor:
@@ -467,6 +566,25 @@ class QQMsgProcessor:
                 return items
             await asyncio.sleep(ALBUM_LIST_PAUSE)
 
+    async def _download_media(self, items, pictures):
+        """Download pictures and videos, four at once. Each goes into `pictures` under its number as soon as it is
+        there, so that it is not lost when the time is up."""
+        slots = asyncio.Semaphore(4)
+
+        async def fetch(number, item):
+            async with slots:
+                if item["type"] == "video":
+                    (picture,) = await self.qq_video_wrapper({"url": item["url"], "file": item["id"]})
+                else:
+                    picture = await self._qq_picture(item["url"], item["id"])
+            if picture and picture.type != MsgType.Text:
+                pictures[number] = picture
+
+        fetches = (fetch(number, item) for number, item in enumerate(items))
+        errors = [error for error in await asyncio.gather(*fetches, return_exceptions=True) if error]
+        if errors:
+            raise errors[0]
+
     async def _album_upload_pictures(self, feed, chat):
         """The pictures and videos of a group album upload in album order, as far as they can be had in time."""
         query = parse_qs(urlparse(feed.get("jumpUrl", "")).query)
@@ -477,23 +595,9 @@ class QQMsgProcessor:
         stated = re.search(r"\d+", feed.get("forwardMessage", ""))
         count = int(stated[0]) if stated else 0
         pictures = {}
-        slots = asyncio.Semaphore(4)
-
-        async def fetch(number, item):
-            async with slots:
-                if item["type"] == "video":
-                    (picture,) = await self.qq_video_wrapper({"url": item["url"], "file": item["id"]}, chat)
-                else:
-                    picture = await self._qq_picture(item["url"], item["id"], chat)
-            if picture and picture.type != MsgType.Text:
-                pictures[number] = picture
 
         async def read():
-            items = await self._album_upload_items(group, album, batch, count)
-            fetches = (fetch(number, item) for number, item in enumerate(items))
-            errors = [error for error in await asyncio.gather(*fetches, return_exceptions=True) if error]
-            if errors:
-                raise errors[0]
+            await self._download_media(await self._album_upload_items(group, album, batch, count), pictures)
 
         try:
             await asyncio.wait_for(read(), ALBUM_UPLOAD_TIMEOUT)
@@ -508,12 +612,40 @@ class QQMsgProcessor:
         messages = await self._preview_card_messages(
             "群相册", title, meta.get("preview", ""), meta.get("jumpUrl", ""), pictures
         )
+        return await self._name_by_md5(messages)
+
+    async def _name_by_md5(self, messages):
         for message in messages:
             if message.type in (MsgType.Image, MsgType.Animation):
                 # The form QQ gives the pictures of a message. The image fallback middleware takes the MD5 from it.
                 md5 = await asyncio.to_thread(md5_of_file, message.path)
                 message.filename = f"{md5}.image.{message.mime.split('/')[1]}"
         return messages
+
+    async def _zone_post_messages(self, meta):
+        """The post on a QQ Zone card: its whole text, then its pictures and videos. Empty if it cannot be read."""
+        link, text, items, pictures = "", "", [], {}
+        error = "downloads failed"
+
+        async def read():
+            nonlocal text, items
+            text, items = _zone_post_content(await _read_zone_post(link))
+            await self._download_media([item for item in items if _is_qq_url(item["url"])], pictures)
+
+        try:
+            link = _zone_post_link(meta)
+            await asyncio.wait_for(read(), ZONE_POST_TIMEOUT)
+        except Exception as e:  # noqa: BLE001 - whatever goes wrong, the card itself still has to arrive
+            error = e
+        # EFB prints only errors by default, and what is missing has to leave a trace.
+        if not text:
+            self.logger.error("QQ Zone post not read, its card is sent as it is: %r %s", error, link)
+            return []
+        if len(pictures) < len(items):
+            self.logger.error("QQ Zone post: %d of %d pictures, %r %s", len(pictures), len(items), error, link)
+            text += f"\n\n[图片和视频共 {len(items)} 个，这里有 {len(pictures)} 个]"
+        message = Message(type=MsgType.Text, text=f"{text}\n\n{link}")
+        return await self._name_by_md5([message, *(pictures[number] for number in sorted(pictures))])
 
     async def _preview_card_messages(self, tag, title, preview, link, pictures=None):
         caption = f"【{tag}】\n\n{title}"
@@ -522,8 +654,7 @@ class QQMsgProcessor:
             return [Message(type=MsgType.Text, text=text), *pictures]
 
         # Card fields are supplied by the sender. Only fetch QQ-hosted previews.
-        url = urlparse(preview)
-        if url.scheme in ("http", "https") and url.netloc.lower().endswith((".qq.com", ".qpic.cn")):
+        if _is_qq_url(preview):
             image = (await self.qq_image_wrapper({"url": preview}))[0]
             if image.file:
                 if image.mime.startswith("image/"):
@@ -586,6 +717,8 @@ class QQMsgProcessor:
                     return await self._group_album_messages(meta_miniapp)
                 elif bizsrc == "qzone.shuoshuosharepicture":
                     # QQ空间说说分享
+                    if messages := await self._zone_post_messages(meta_miniapp):
+                        return messages
                     preview = meta_miniapp.get("preview", "")
                     jumpUrl = meta_miniapp.get("jumpUrl", meta_miniapp.get("legacyUrl", ""))
                     if jumpUrl.startswith("mqqapi://qzoneschema/"):
@@ -648,6 +781,10 @@ class QQMsgProcessor:
 
                 if bizsrc == "groupalbum.interact":
                     return await self._group_album_messages(meta_news)
+                elif bizsrc == "qzone.shuoshuoshareonlytext" and (
+                    messages := await self._zone_post_messages(meta_news)
+                ):
+                    return messages
                 else:
                     # 其他
                     tag = meta_news.get("tag", "链接")
