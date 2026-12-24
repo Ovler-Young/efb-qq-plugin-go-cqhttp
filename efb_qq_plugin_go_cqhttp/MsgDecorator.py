@@ -6,6 +6,7 @@ import logging
 import re
 import sys
 import tempfile
+from itertools import groupby
 from urllib.parse import parse_qs, urlparse
 from typing import IO, TYPE_CHECKING
 
@@ -52,6 +53,10 @@ ALBUM_UPLOAD_TIMEOUT = 120
 # client gives up a read after 20 seconds and then answers with what it has.
 ALBUM_LIST_TIMEOUT = 25
 ALBUM_LIST_PAUSE = 2
+
+# Kept free for the sender and time the master puts above a text. The longest of 472 measured had 60 characters, and a
+# message sent late gets 11 more for the date.
+MASTER_HEADER_LENGTH = 100
 
 
 def _apng_to_gif(path: str) -> "IO | None":
@@ -343,6 +348,24 @@ class QQMsgProcessor:
                 parts.append(message)
             start = position
         return parts
+
+    def fits_telegram(self, parts: list) -> bool:
+        """
+        Whether the master can show `parts` without splitting or shortening them because of their text.
+
+        It puts texts and pictures that follow each other into one Telegram message. That holds 4096 characters without
+        a picture, 1024 with one and 32768 with more. Telegram counts UTF-16 units. The master counts escaped HTML for
+        some texts, and shortens those from 4096 characters on.
+        """
+        pictures = (MsgType.Image, MsgType.Animation, MsgType.Video)
+        for together, run in groupby(parts, lambda part: part.type in (MsgType.Text, *pictures)):
+            run = list(run)
+            count = sum(part.type in pictures for part in run)
+            limit = 1024 if count == 1 else 32768 if count else 4096
+            text = html.escape("\n".join(part.text or "" for part in run))
+            if together and MASTER_HEADER_LENGTH + len(text.encode("utf-16-le")) // 2 >= limit:
+                return False
+        return True
 
     def coolq_code_at_wrapper(self, uid):
         return "[CQ:at,qq={}]".format(uid)

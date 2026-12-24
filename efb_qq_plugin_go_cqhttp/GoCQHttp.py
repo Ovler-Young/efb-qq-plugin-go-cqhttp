@@ -5,7 +5,7 @@ import tempfile
 import threading
 import time
 import uuid
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Any, BinaryIO, Dict, List, Optional, Tuple, Union
 
 import aiocqhttp
@@ -70,6 +70,8 @@ logging.getLogger("aiocqhttp").setLevel(logging.WARNING)
 
 # What QQ sends in place of a message that this client cannot show.
 UNSUPPORTED_NOTICE = "[暂不支持该消息类型，请用手机QQ查看]"
+
+BEIJING_TIME = timezone(timedelta(hours=8))
 
 
 class GoCQHttp(BaseClient):
@@ -193,6 +195,10 @@ class GoCQHttp(BaseClient):
                 content_list_key = "content" if "content" in msg else "message"
                 content_list = msg.get(content_list_key, [])
                 header_text = await _prepare_forward_message_header(msg, content_list_key)
+                if msg.get("time"):
+                    untimed = header_text["data"]["text"]
+                    sent = datetime.fromtimestamp(msg["time"], BEIJING_TIME)
+                    header_text["data"] = {"text": f"{untimed[:-1]}{sent:%Y-%m-%d %H:%M:%S}\n", "untimed": untimed}
                 footer_text = {"data": {"text": "\n- - - - - - - - - - - - - - -\n"}, "type": "text"}
                 content_list.insert(0, header_text)
                 content_list.append(footer_text)
@@ -342,7 +348,16 @@ class GoCQHttp(BaseClient):
                     footer_msg = {"data": {"text": "合并转发消息结束"}, "type": "text"}
                     fmt_forward_msgs.insert(0, header_msg)
                     fmt_forward_msgs.append(footer_msg)
-                    main_text, messages, _, emoji_list = await message_elements_wrapper(context, fmt_forward_msgs, chat)
+                    wrapped = [await message_element_wrapper(context, element, chat) for element in fmt_forward_msgs]
+                    main_text, messages, _, emoji_list = join_elements(wrapped)
+                    parts = self.msg_decorator.qq_text_cut_wrapper(main_text, messages, {}, emoji_list)
+                    if not self.msg_decorator.fits_telegram(parts):
+                        # The times are too much for the message, so it goes without them.
+                        wrapped = [
+                            (element["data"]["untimed"], [], [], []) if "untimed" in element["data"] else result
+                            for element, result in zip(fmt_forward_msgs, wrapped)
+                        ]
+                        main_text, messages, _, emoji_list = join_elements(wrapped)
                     for _, forwarded in messages:
                         forwarded.vendor_specific.pop(QQ_STICKER_VENDOR_KEY, None)
                 except Exception as e:
@@ -362,16 +377,20 @@ class GoCQHttp(BaseClient):
             Iterate through `msg_elements` and call `message_element_wrapper` for each element.
             """
 
+            context["contains_reply"] = any(element.get("type") == "reply" for element in msg_elements)
+            context.pop("reply_sender_id", None)
+            return join_elements([await message_element_wrapper(context, element, chat) for element in msg_elements])
+
+        def join_elements(wrapped: list[tuple]) -> tuple[str, list, dict, list]:
+            """
+            Put the results of `message_element_wrapper` together, with their positions in the whole text.
+            """
+
             messages: List[tuple[int, Message]] = []
             main_text: str = ""
             at_dict: Dict[Tuple[int, int], Union[Chat, ChatMember]] = {}
             emoji_list: List[Tuple[int, int, str]] = []
-            context["contains_reply"] = any(element.get("type") == "reply" for element in msg_elements)
-            context.pop("reply_sender_id", None)
-            for msg_element in msg_elements:
-                sub_main_text, sub_messages, sub_at_list, sub_emoji_list = await message_element_wrapper(
-                    context, msg_element, chat
-                )
+            for sub_main_text, sub_messages, sub_at_list, sub_emoji_list in wrapped:
                 main_text_len = len(main_text)
                 for at_tuple in sub_at_list:
                     pos = (
