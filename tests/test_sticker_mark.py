@@ -1,12 +1,15 @@
+import base64
+import io
 import unittest
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
-from ehforwarderbot import MsgType
+from ehforwarderbot import Message, MsgType
+from PIL import Image
 
 from efb_qq_plugin_go_cqhttp.GoCQHttp import GoCQHttp
 from efb_qq_plugin_go_cqhttp.MsgDecorator import QQMsgProcessor
-from efb_qq_plugin_go_cqhttp.Utils import QQ_STICKER_VENDOR_KEY
+from efb_qq_plugin_go_cqhttp.Utils import QQ_STICKER_VENDOR_KEY, TELEGRAM_STICKER_VENDOR_KEY
 
 MD5_FILE = "0123456789abcdef0123456789abcdef.image"
 URL = "https://multimedia.nt.qq.com.cn/download?fileid=abc"
@@ -42,6 +45,38 @@ class StickerMarkTest(unittest.IsolatedAsyncioTestCase):
                 with self.subTest(extra=extra, downloaded=downloaded):
                     message = await self.wrap(extra, downloaded)
                     self.assertNotIn(QQ_STICKER_VENDOR_KEY, message.vendor_specific)
+
+
+class SentStickerMarkTest(unittest.TestCase):
+    def send(self, msg_type, content, vendor_specific=None):
+        client = GoCQHttp.__new__(GoCQHttp)
+        chat = SimpleNamespace(uid="private_10001")
+        message = Message(type=msg_type, chat=chat, file=io.BytesIO(content), vendor_specific=vendor_specific)
+        with patch.object(client, "coolq_send_message", AsyncMock(return_value="10001_7")) as send:
+            client.send_message(message)
+        return send.await_args.args[2]
+
+    def test_a_still_sticker_is_marked_and_stays_transparent(self):
+        picture = Image.new("RGBA", (8, 8), (0, 0, 0, 0))
+        picture.paste((200, 30, 30, 255), (2, 2, 6, 6))
+        png = io.BytesIO()
+        picture.save(png, "PNG")
+        code = self.send(MsgType.Sticker, png.getvalue())
+        self.assertRegex(code, r"^\[CQ:image,subType=1,file=base64://[A-Za-z0-9+/=]+\]$")
+        sent = Image.open(io.BytesIO(base64.b64decode(code[:-1].partition("base64://")[2])))
+        self.assertEqual(sent.format, "GIF")
+        sent = sent.convert("RGBA")
+        self.assertEqual([sent.getpixel(spot)[3] for spot in ((0, 0), (4, 4))], [0, 255])
+
+    def test_only_an_animation_that_is_a_sticker_is_marked(self):
+        sticker = {TELEGRAM_STICKER_VENDOR_KEY: True}
+        for msg_type, vendor_specific, code in (
+            (MsgType.Animation, sticker, "[CQ:image,subType=1,file=base64://R0lG]"),
+            (MsgType.Animation, None, "[CQ:image,file=base64://R0lG]"),
+            (MsgType.Image, sticker, "[CQ:image,file=base64://R0lG]"),
+        ):
+            with self.subTest(type=msg_type, vendor_specific=vendor_specific):
+                self.assertEqual(self.send(msg_type, b"GIF", vendor_specific), code)
 
 
 if __name__ == "__main__":
