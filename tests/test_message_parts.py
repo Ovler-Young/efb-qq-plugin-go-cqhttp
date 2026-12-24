@@ -159,14 +159,14 @@ class MessagePartsTest(unittest.IsolatedAsyncioTestCase):
                     shown(parts),
                     [
                         (
-                            f"合并转发消息开始\n{LINE}\nbob：2025-12-23 23:59:59\nhi🙂@me \n{LINE}\n"
-                            "alice（alice）：2025-12-24 00:00:00\n"
+                            f"合并转发消息开始\n{LINE}\nbob [2025-12-23 23:59:59]：\nhi🙂@me \n{LINE}\n"
+                            "alice（alice） [2025-12-24 00:00:00]：\n"
                         ),
                         MsgType.Image,
                         MsgType.Image,
                         (
-                            f"🙂\n{LINE}\ncarl（6）：2025-12-24 00:00:01\n\n{LINE}\n"
-                            f"dave：2025-12-24 00:00:02\nin\n{LINE}\neve：2025-12-24 00:00:03\ndeep🙂\n{LINE}\n"
+                            f"🙂\n{LINE}\ncarl（6） [2025-12-24 00:00:01]：\n\n{LINE}\n"
+                            f"dave [2025-12-24 00:00:02]：\nin\n{LINE}\neve [2025-12-24 00:00:03]：\ndeep🙂\n{LINE}\n"
                             f"frank：\nno time\n{LINE}\ngrace：\nzero\n{LINE}\n合并转发消息结束"
                         ),
                     ],
@@ -180,7 +180,7 @@ class MessagePartsTest(unittest.IsolatedAsyncioTestCase):
         def record(filler, **times):
             return [node("bob", [text(filler), *pictures], **times), node("carol", [text("&🙂")], **times)]
 
-        times = len("2025-12-24 00:00:00") * 2
+        times = len(" [2025-12-24 00:00:00]") * 2
         for pictures, limit in (([], 4096), ([PICTURE], 1024), ([PICTURE, PICTURE], 32768)):
             empty = "\n".join(part.text for part in await self.deliver([FORWARD], record("")))
             # "&" is escaped as "&amp;" and the emoji counts twice.
@@ -191,7 +191,7 @@ class MessagePartsTest(unittest.IsolatedAsyncioTestCase):
                     parts = shown(await self.deliver([FORWARD], record(filler, time=MIDNIGHT)))
                     self.assertEqual("2025-12-24" in parts[0], timed)
                     self.assertEqual(
-                        [str(part).replace("2025-12-24 00:00:00", "") for part in parts], [*map(str, without)]
+                        [str(part).replace(" [2025-12-24 00:00:00]", "") for part in parts], [*map(str, without)]
                     )
 
     async def test_pictures_apart_have_the_room_of_one_picture_each(self):

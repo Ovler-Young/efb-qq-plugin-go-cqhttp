@@ -199,7 +199,7 @@ class GoCQHttp(BaseClient):
                 if msg.get("time"):
                     untimed = header_text["data"]["text"]
                     sent = datetime.fromtimestamp(msg["time"], BEIJING_TIME)
-                    header_text["data"] = {"text": f"{untimed[:-1]}{sent:%Y-%m-%d %H:%M:%S}\n", "untimed": untimed}
+                    header_text["data"] = {"text": f"{untimed[:-2]} [{sent:%Y-%m-%d %H:%M:%S}]：\n", "untimed": untimed}
                 footer_text = {"data": {"text": "\n- - - - - - - - - - - - - - -\n"}, "type": "text"}
                 content_list.insert(0, header_text)
                 content_list.append(footer_text)
