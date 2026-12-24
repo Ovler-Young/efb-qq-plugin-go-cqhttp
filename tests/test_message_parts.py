@@ -45,6 +45,10 @@ async def image_wrapper(data, _=None):
     return [Message(type=MsgType.Text, text=FAILED)]
 
 
+async def captioned_card(data, _=None):
+    return [Message(type=MsgType.Image, text="card")]
+
+
 async def user_info(user_id, **_):
     name = {SELF: "me", UNNAMED: str(UNNAMED)}.get(int(user_id), "alice")
     return {"remark": name, "nickname": name, "is_in_group": True, "in_group_info": {"card": name}}
@@ -197,6 +201,16 @@ class MessagePartsTest(unittest.IsolatedAsyncioTestCase):
                 content = [PICTURE, *between, PICTURE, text("x" * 1000)]
                 parts = await self.deliver([FORWARD], [node("bob", content, time=MIDNIGHT)])
                 self.assertEqual("2025-12-24" in parts[0].text, timed)
+
+    async def test_a_picture_with_its_own_text_does_not_count_for_the_others(self):
+        card = {"type": "json", "data": {}}
+        cases = (([card], 1000, True), ([PICTURE, card], 1000, False), ([card, card], 4000, False))
+        with patch.object(self.client.msg_decorator, "qq_json_wrapper", captioned_card):
+            for pictures, length, timed in cases:
+                with self.subTest(pictures=pictures):
+                    content = [text("x" * length), *pictures]
+                    parts = await self.deliver([FORWARD], [node("bob", content, time=MIDNIGHT)])
+                    self.assertEqual("2025-12-24" in parts[0].text, timed)
 
     async def test_a_message_that_stays_whole_only_gets_its_time(self):
         for element in (PICTURE, text(" ")):

@@ -354,11 +354,13 @@ class QQMsgProcessor:
         Whether the master can show `parts` without splitting or shortening them because of their text.
 
         It puts texts and pictures that follow each other into one Telegram message. That holds 4096 characters without
-        a picture, 1024 with one and 32768 with more. Telegram counts UTF-16 units. The master counts escaped HTML for
-        some texts, and shortens those from 4096 characters on.
+        a picture, 1024 with one and 32768 with more. A picture with its own text is a message of its own. Telegram
+        counts UTF-16 units. The master counts escaped HTML for some texts, and shortens those from 4096 characters on.
         """
         pictures = (MsgType.Image, MsgType.Animation, MsgType.Video)
-        for together, run in groupby(parts, lambda part: part.type in (MsgType.Text, *pictures)):
+        for together, run in groupby(
+            parts, lambda part: part.type == MsgType.Text or (part.type in pictures and not part.text)
+        ):
             run = list(run)
             count = sum(part.type in pictures for part in run)
             limit = 1024 if count == 1 else 32768 if count else 4096
