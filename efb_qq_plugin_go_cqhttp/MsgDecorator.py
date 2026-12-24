@@ -876,8 +876,8 @@ class QQMsgProcessor:
                         # jumpUrl is an mqzone:// link for the QQ app, pcJumpUrl its web address
                         "jumpUrl": meta_feed.get("pcJumpUrl", ""),
                     }
-                    # The card shows one picture, which is all there is to an upload of one
-                    single = count.startswith(("上传1张", "上传1个"))
+                    # The card shows one picture, which is all there is to an upload of one, unless that is a video
+                    single = count.startswith(("上传1张", "上传1个")) and "视频" not in count
                     pictures = [] if single else await self._album_upload_pictures(meta_feed, chat)
                     return await self._group_album_messages(album, pictures)
                 return await self._preview_card_messages(

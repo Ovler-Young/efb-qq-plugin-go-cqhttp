@@ -275,3 +275,16 @@ class GroupAlbumUploadTest(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual([message.type for message in messages], [MsgType.Text, MsgType.Image, MsgType.Video])
         self.assertIn("上传3个图片/视频", messages[0].text)
+
+    async def test_one_video_is_sent_instead_of_its_cover_if_it_can_be_had(self):
+        self.client.coolq_api_query.return_value = {"items": [self.item(0, "video")]}
+        messages = await self.deliver("上传1个视频")
+
+        self.assertEqual([message.type for message in messages], [MsgType.Text, MsgType.Video])
+        self.assertIn("上传1个视频", messages[0].text)
+
+        self.download.side_effect = lambda url: picture_file(url) if url.endswith("cover") else None
+        (message,) = await self.deliver("上传1个视频")
+
+        self.assertEqual([message.filename], self.names("cover"))
+        self.assertIn("上传1个视频", message.text)
