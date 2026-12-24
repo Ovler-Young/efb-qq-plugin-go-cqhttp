@@ -54,12 +54,14 @@ def download_of(files):
 
 @contextmanager
 def serving(answers):
-    """Answer the plugin's requests with `answers` in turn; gives the list of the addresses asked for."""
+    """Answer the plugin's requests with `answers` in turn, None being no answer; gives the addresses asked for."""
     requested, answers = [], iter(answers)
 
-    def serve(request):
+    async def serve(request):
         requested.append(str(request.url))
         answer = next(answers)
+        if answer is None:
+            await asyncio.Event().wait()
         if isinstance(answer, Exception):
             raise answer
         return answer
@@ -90,21 +92,23 @@ class FacePicturesTest(unittest.IsolatedAsyncioTestCase):
         self.saved_stickers = {}
         self.master = SimpleNamespace(db=SimpleNamespace(get_qq_sticker=self.saved_stickers.get))
 
-    async def deliver(self, elements, files):
-        sent = []
-        context = {
+    def context(self, elements, message_id=7):
+        return {
             "message": elements,
             "user_id": 10001,
-            "message_id": 7,
+            "message_id": message_id,
             "message_type": "private",
             "sub_type": "friend",
         }
+
+    async def deliver(self, elements, files):
+        sent = []
         with (
             patch("efb_qq_plugin_go_cqhttp.MsgDecorator.cq_get_image", download_of(files)),
             patch.object(coordinator, "master", self.master, create=True),
             patch("efb_qq_plugin_go_cqhttp.GoCQHttp.async_send_messages_to_master", AsyncMock(side_effect=sent.append)),
         ):
-            await self.handlers["message"](context)
+            await self.handlers["message"](self.context(elements))
             await asyncio.gather(*(t for t in asyncio.all_tasks() if t is not asyncio.current_task()))
         return sent
 
@@ -193,6 +197,38 @@ class FacePicturesTest(unittest.IsolatedAsyncioTestCase):
 
                 self.assertEqual((requested, msg.mime), (requests, mime))
                 self.assertEqual(msg.vendor_specific["qq_image_url"], requests[-1])
+
+    async def test_market_face_without_an_answer_is_its_name_after_one_try_and_delays_no_other_message(self):
+        sent = []
+        messages = [self.market_face(3)], [{"type": "text", "data": {"text": "hi"}}]
+        with (
+            serving([None]) as requested,
+            patch("efb_qq_plugin_go_cqhttp.MsgDecorator.MARKET_FACE_TIMEOUT", 0.2),
+            patch.object(coordinator, "master", self.master, create=True),
+            patch("efb_qq_plugin_go_cqhttp.GoCQHttp.async_send_messages_to_master", AsyncMock(side_effect=sent.append)),
+        ):
+            handled = (self.handlers["message"](self.context(*message)) for message in zip(messages, (7, 8)))
+            await asyncio.wait_for(asyncio.gather(*handled), 5)
+
+        text, face = sent
+        self.assertEqual((text.text, face.type, face.text), ("hi", MsgType.Text, "[谢谢老板]"))
+        self.assertEqual(face.vendor_specific["qq_image_url"], MARKET_URL)
+        self.assertEqual(face.vendor_specific[QQ_SHOP_STICKER_VENDOR_KEY], MARKET_IDS)
+        self.assertEqual(requested, [MARKET_URL])
+
+    async def test_forwarded_market_face_and_other_pictures_have_three_tries_without_that_limit(self):
+        forwarded = {**self.market_face(3)["data"], "in_forward": True}
+        for kind, data in (("mface", forwarded), ("image", {"url": "https://example.com/a.gif", "file": "a"})):
+            gif = httpx.Response(200, content=picture_bytes("GIF", frames=2))
+            answers = [httpx.ConnectTimeout("handshake timed out"), httpx.Response(503), gif]
+            with (
+                self.subTest(kind=kind),
+                serving(answers) as requested,
+                patch("efb_qq_plugin_go_cqhttp.MsgDecorator.MARKET_FACE_TIMEOUT", 0),
+            ):
+                (msg,) = await self.client.call_msg_decorator(kind, data)
+
+                self.assertEqual((requested, msg.type), ([data["url"]] * 3, MsgType.Animation))
 
     async def test_failed_market_face_is_a_message_of_its_own_with_name_and_url(self):
         for sub_type, files, url in (

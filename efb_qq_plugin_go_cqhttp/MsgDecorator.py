@@ -59,6 +59,10 @@ ALBUM_UPLOAD_TIMEOUT = 120
 ALBUM_LIST_TIMEOUT = 25
 ALBUM_LIST_PAUSE = 2
 
+# Seconds for the whole download of a market face's picture. Of 40 that arrived, 24 were in Telegram within 8 seconds of
+# coming in from QQ. The others took 11 to 91, most of them because a try had failed.
+MARKET_FACE_TIMEOUT = 8
+
 # Kept free for the sender and time the master puts above a text. The longest of 472 measured had 60 characters, and a
 # message sent late gets 11 more for the date.
 MASTER_HEADER_LENGTH = 100
@@ -292,7 +296,12 @@ class QQMsgProcessor:
         if str(data.get("sub_type")) == "2":  # QQ has only a still picture of these
             url = url.replace("raw300.gif", "300x300.png")
         saved = not data.get("in_forward") and await self._is_saved_sticker(emoji_id)
-        efb_msg = None if saved else await self._qq_picture(url, emoji_id, chat)
+        limit = None if data.get("in_forward") else MARKET_FACE_TIMEOUT
+        try:
+            efb_msg = None if saved else await asyncio.wait_for(self._qq_picture(url, emoji_id, chat), limit)
+        except asyncio.TimeoutError:
+            self.logger.error("Market face not downloaded within %s seconds: %s", limit, url)
+            efb_msg = None
         if efb_msg:
             efb_msg.vendor_specific[QQ_STICKER_VENDOR_KEY] = True
         else:
