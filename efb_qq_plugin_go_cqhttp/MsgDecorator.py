@@ -330,24 +330,21 @@ class QQMsgProcessor:
         return [picture]
 
     async def qq_record_wrapper(self, data, _: Chat = None):  # Experimental!
-        efb_msg = Message()
-        if not data["url"].startswith(("http://", "https://")) or "." not in data["url"]:
-            efb_msg.type = MsgType.Text
-            efb_msg.text = "[Voice Message] Invalid URL"
-            return [efb_msg]
+        no_sound = Message(type=MsgType.Text, text="[QQ did not provide the sound of this voice message]")
+        url = data.get("url") or ""
+        if not url.startswith(("http://", "https://")) or "." not in url:
+            return [no_sound]
         try:
-            efb_msg.type = MsgType.Audio
-            efb_msg.file = await download_voice(data["url"])
-            mime = await asyncio.to_thread(magic.from_file, efb_msg.file.name, mime=True)
+            file = await download_voice(url)
+            mime = await asyncio.to_thread(magic.from_file, file.name, mime=True)
             if isinstance(mime, bytes):
                 mime = mime.decode()
-            efb_msg.path = efb_msg.file.name
-            efb_msg.mime = mime
-        except Exception:
-            efb_msg.type = MsgType.Unsupported
-            efb_msg.text = "[Voice Message] Please check it on your QQ"
-            logging.getLogger(__name__).warning("Failed to download voice")
-        return [efb_msg]
+            if mime == "application/json" or mime.startswith("text/"):  # what QQ answers when it refuses a download
+                raise ValueError(f"the address answered with {mime}")
+        except Exception as e:
+            logging.getLogger(__name__).warning("Failed to download voice: %s", without_rkey(e))
+            return [no_sound]
+        return [Message(type=MsgType.Audio, file=file, path=file.name, mime=mime)]
 
     def qq_share_wrapper(self, data, _: Chat = None):
         efb_msg = Message(
