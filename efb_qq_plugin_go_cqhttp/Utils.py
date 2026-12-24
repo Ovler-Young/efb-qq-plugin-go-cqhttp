@@ -1261,6 +1261,9 @@ async def async_get_file_with_limit(
                     return temp_file
                 except Exception as e:
                     logger.error(f"Failed to download image with alternative appid: {without_rkey(e)}")
+        if e.response.status_code == 302 and "/club/item/parcel/item/" in url:
+            # QQ has only the still picture of this shop sticker.
+            retry_url = url.replace("/raw300.gif", "/300x300.png")
         # For other HTTP errors, fall through to retry logic below
         temp_file.close()
         temp_file = await async_get_file_with_limit(

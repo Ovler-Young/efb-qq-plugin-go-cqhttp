@@ -3,6 +3,7 @@ import io
 import json
 import tempfile
 import unittest
+from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -49,6 +50,25 @@ def download_of(files):
         return temp
 
     return fetch
+
+
+@contextmanager
+def serving(answers):
+    """Answer the plugin's requests with `answers` in turn; gives the list of the addresses asked for."""
+    requested, answers = [], iter(answers)
+
+    def serve(request):
+        requested.append(str(request.url))
+        answer = next(answers)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    client_class = httpx.AsyncClient
+    with patch.object(
+        Utils.httpx, "AsyncClient", lambda **kw: client_class(transport=httpx.MockTransport(serve), **kw)
+    ):
+        yield requested
 
 
 class FacePicturesTest(unittest.IsolatedAsyncioTestCase):
@@ -157,6 +177,22 @@ class FacePicturesTest(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(answers, [])
         self.assertIs(msg.vendor_specific[QQ_STICKER_VENDOR_KEY], True)
+
+    async def test_market_face_is_the_still_picture_only_if_qq_redirects_the_gif(self):
+        no_gif = httpx.Response(302, headers={"Location": "https://p.qpic.cn/raw300.gif"})
+        gif = httpx.Response(200, content=picture_bytes("GIF", frames=2))
+        still = httpx.Response(200, content=picture_bytes("PNG"))
+        timeout = httpx.ConnectTimeout("handshake timed out")
+        for answers, requests, mime in (
+            ([no_gif, still], [MARKET_URL, MARKET_STILL_URL], "image/png"),
+            ([timeout, no_gif, still], [MARKET_URL, MARKET_URL, MARKET_STILL_URL], "image/png"),
+            ([timeout, gif], [MARKET_URL, MARKET_URL], "image/gif"),
+        ):
+            with self.subTest(requests=requests), serving(answers) as requested:
+                (msg,) = await self.client.call_msg_decorator("mface", self.market_face(3)["data"])
+
+                self.assertEqual((requested, msg.mime), (requests, mime))
+                self.assertEqual(msg.vendor_specific["qq_image_url"], requests[-1])
 
     async def test_failed_market_face_is_a_message_of_its_own_with_name_and_url(self):
         for sub_type, files, url in (
@@ -275,3 +311,10 @@ class MissingBigFaceTest(unittest.IsolatedAsyncioTestCase):
             self.assertIsNone(await Utils.cq_get_image(APNG_URL, max_bytes=10))
 
         self.assertEqual(requested, [APNG_URL])
+
+    async def test_a_redirect_of_another_address_is_retried_there(self):
+        url = "https://example.com/raw300.gif"
+        with serving([httpx.Response(302)] * 3) as requested:
+            self.assertIsNone(await Utils.cq_get_image(url, max_bytes=10))
+
+        self.assertEqual(requested, [url] * 3)
