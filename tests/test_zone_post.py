@@ -59,7 +59,6 @@ class ZonePostTest(unittest.IsolatedAsyncioTestCase):
         self.client.msg_decorator = QQMsgProcessor(self.client)
         self.client.file_size_limit_bytes = 50 * 1024 * 1024
         self.hosts = []
-        self.broken = self.hanging = None
         transport = httpx.MockTransport(self.answer)
         patcher = patch("httpx.AsyncClient", functools.partial(httpx.AsyncClient, transport=transport))
         patcher.start()
@@ -74,10 +73,11 @@ class ZonePostTest(unittest.IsolatedAsyncioTestCase):
             if self.page is None:
                 await asyncio.Event().wait()
             return httpx.Response(200, html=self.page)
-        if request.url.path == self.hanging:
-            await asyncio.Event().wait()
-        if request.url.path == self.broken:
-            return httpx.Response(404)
+        if request.url.path == "/psc/broken":
+            if self.broken is None:
+                await asyncio.Event().wait()
+            status, headers = self.broken
+            return httpx.Response(status, headers=headers)
         return httpx.Response(200, content=media(request.url.path))
 
     async def deliver(self, card_link=CARD_LINK, app="miniapp", bizsrc="qzone.shuoshuosharepicture"):
@@ -156,12 +156,15 @@ class ZonePostTest(unittest.IsolatedAsyncioTestCase):
                 )
                 self.assertEqual([reason in line for line in logs.output], [True, True])
 
-    async def test_missing_pictures_are_counted_in_the_message(self):
-        addresses = ["https://m.qpic.cn/psc/0", "https://m.qpic.cn/psc/1", "https://example.com/psc/2"]
+    async def test_missing_pictures_are_counted_in_the_message_and_explained_in_the_log(self):
+        addresses = ["https://m.qpic.cn/psc/0", "https://m.qpic.cn/psc/broken", "https://example.com/psc/2"]
         self.page = page(cells("小明", "全文", [picture(address) for address in addresses]))
-        for reason, self.broken, self.hanging in (
-            ("downloads failed", "/psc/1", None),
-            ("TimeoutError", None, "/psc/1"),
+        for reason, self.broken in (
+            ("HTTP 404", (404, {})),
+            ("HTTP 403", (403, {})),
+            ("exceeds limit", (200, {"Content-Length": "99999999"})),
+            ("File downloaded is Empty", (200, {})),
+            ("TimeoutError", None),
         ):
             with (
                 self.subTest(reason),
@@ -174,6 +177,7 @@ class ZonePostTest(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(image.type, MsgType.Image)
                 self.assertIn("1 of 3 pictures", logs.output[-1])
                 self.assertIn(reason, logs.output[-1])
+                self.assertIn("not on a QQ host", logs.output[-1])
                 self.assertNotIn("example.com", self.hosts)
 
     async def test_only_qq_is_asked_whatever_the_card_says(self):

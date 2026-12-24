@@ -8,6 +8,7 @@ import tempfile
 import time
 import urllib.parse
 from collections.abc import Awaitable, Callable
+from contextvars import ContextVar
 from pathlib import Path
 from typing import IO, Any, Dict, Optional, Union
 
@@ -897,6 +898,10 @@ class DownloadTooLargeError(Exception):
     """Raised when a download exceeds the configured size limit."""
 
 
+# Why the last download of the running task failed. The message wrappers only tell that it did.
+download_error: ContextVar[str] = ContextVar("download_error", default="no picture or video at the address")
+
+
 def normalize_qq_download_url(url: str) -> str:
     """
     Normalize QQ download URLs by replacing IP addresses with multimedia.nt.qq.com.cn domain.
@@ -1181,6 +1186,7 @@ async def async_get_file_with_limit(
         _remember_rkey(url)
         temp_file.downloaded_url = url
     except httpx.HTTPStatusError as e:
+        download_error.set(f"HTTP {e.response.status_code}")
         if _single or (e.response.status_code == 404 and retry_url == url):
             # A missing file stays missing; with no other URL to try, retrying only repeats the 404.
             temp_file.close()
@@ -1261,6 +1267,7 @@ async def async_get_file_with_limit(
             _normalize=_normalize and retry_url == url,
         )
     except Exception as e:
+        download_error.set(repr(e))
         if _single:
             temp_file.close()
             raise

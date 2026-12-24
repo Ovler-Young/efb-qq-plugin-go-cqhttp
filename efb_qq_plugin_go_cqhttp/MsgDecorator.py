@@ -23,6 +23,7 @@ from .Utils import (
     QQ_STICKER_VENDOR_KEY,
     cached_image,
     cq_get_image,
+    download_error,
     download_file,
     download_voice,
     download_file_with_limit,
@@ -566,9 +567,9 @@ class QQMsgProcessor:
                 return items
             await asyncio.sleep(ALBUM_LIST_PAUSE)
 
-    async def _download_media(self, items, pictures):
+    async def _download_media(self, items, pictures, reasons):
         """Download pictures and videos, four at once. Each goes into `pictures` under its number as soon as it is
-        there, so that it is not lost when the time is up."""
+        there, so that it is not lost when the time is up. Why one failed goes into `reasons`."""
         slots = asyncio.Semaphore(4)
 
         async def fetch(number, item):
@@ -579,6 +580,8 @@ class QQMsgProcessor:
                     picture = await self._qq_picture(item["url"], item["id"])
             if picture and picture.type != MsgType.Text:
                 pictures[number] = picture
+            else:
+                reasons.add(download_error.get())
 
         fetches = (fetch(number, item) for number, item in enumerate(items))
         errors = [error for error in await asyncio.gather(*fetches, return_exceptions=True) if error]
@@ -597,7 +600,7 @@ class QQMsgProcessor:
         pictures = {}
 
         async def read():
-            await self._download_media(await self._album_upload_items(group, album, batch, count), pictures)
+            await self._download_media(await self._album_upload_items(group, album, batch, count), pictures, set())
 
         try:
             await asyncio.wait_for(read(), ALBUM_UPLOAD_TIMEOUT)
@@ -624,25 +627,28 @@ class QQMsgProcessor:
 
     async def _zone_post_messages(self, meta):
         """The post on a QQ Zone card: its whole text, then its pictures and videos. Empty if it cannot be read."""
-        link, text, items, pictures = "", "", [], {}
-        error = "downloads failed"
+        link, text, items, pictures, reasons = "", "", [], {}, set()
 
         async def read():
             nonlocal text, items
             text, items = _zone_post_content(await _read_zone_post(link))
-            await self._download_media([item for item in items if _is_qq_url(item["url"])], pictures)
+            on_qq = [item for item in items if _is_qq_url(item["url"])]
+            if len(on_qq) < len(items):
+                reasons.add("not on a QQ host")
+            await self._download_media(on_qq, pictures, reasons)
 
         try:
             link = _zone_post_link(meta)
             await asyncio.wait_for(read(), ZONE_POST_TIMEOUT)
         except Exception as e:  # noqa: BLE001 - whatever goes wrong, the card itself still has to arrive
-            error = e
+            reasons.add(repr(e))
+        error = ", ".join(sorted(reasons))
         # EFB prints only errors by default, and what is missing has to leave a trace.
         if not text:
-            self.logger.error("QQ Zone post not read, its card is sent as it is: %r %s", error, link)
+            self.logger.error("QQ Zone post not read, its card is sent as it is: %s %s", error, link)
             return []
         if len(pictures) < len(items):
-            self.logger.error("QQ Zone post: %d of %d pictures, %r %s", len(pictures), len(items), error, link)
+            self.logger.error("QQ Zone post: %d of %d pictures, %s %s", len(pictures), len(items), error, link)
             text += f"\n\n[图片和视频共 {len(items)} 个，这里有 {len(pictures)} 个]"
         message = Message(type=MsgType.Text, text=f"{text}\n\n{link}")
         return await self._name_by_md5([message, *(pictures[number] for number in sorted(pictures))])
