@@ -472,13 +472,14 @@ class QQMsgProcessor:
     def coolq_code_at_wrapper(self, uid):
         return "[CQ:at,qq={}]".format(uid)
 
-    def coolq_code_image_wrapper(self, file, file_path):
+    def coolq_code_image_wrapper(self, file, file_path, sticker=False):
         if file.closed:
             file = open(file.name)
         encoded_string = base64.b64encode(file.read())
         # Since base64 doesn't contain characters which isn't allowed in CQ Code,
         # there's no need to escape the special characters
-        return "[CQ:image,file=base64://{}]".format(encoded_string.decode())
+        mark = "subType=1," if sticker else ""  # 1 is a saved custom face, see QQ_STICKER_SUBTYPES
+        return "[CQ:image,{}file=base64://{}]".format(mark, encoded_string.decode())
 
     def coolq_voice_image_wrapper(self, file, file_path):
         if file.closed:

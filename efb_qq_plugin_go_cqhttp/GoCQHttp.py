@@ -47,6 +47,7 @@ from .Utils import (
     MESSAGE_PART_VENDOR_KEY,
     QQ_STICKER_VENDOR_KEY,
     SENT_TIME_VENDOR_KEY,
+    TELEGRAM_STICKER_VENDOR_KEY,
     load_qq_face_map,
     qq_face_names,
     async_send_messages_to_master,
@@ -1144,7 +1145,8 @@ class GoCQHttp(BaseClient):
             self.logger.info("[%s] Image/Sticker/Animation %s", msg.uid, msg.type)
             text = ""
             if msg.type != MsgType.Sticker:
-                text += m.coolq_code_image_wrapper(msg.file, msg.path)
+                sticker = msg.type == MsgType.Animation and msg.vendor_specific.get(TELEGRAM_STICKER_VENDOR_KEY) is True
+                text += m.coolq_code_image_wrapper(msg.file, msg.path, sticker)
             else:
                 with tempfile.NamedTemporaryFile(suffix=".gif") as f:
                     img = Image.open(msg.file)
@@ -1158,7 +1160,7 @@ class GoCQHttp(BaseClient):
                     img.save(f, transparency=255)
                     msg.file.close()
                     f.seek(0)
-                    text += m.coolq_code_image_wrapper(f, f.name)
+                    text += m.coolq_code_image_wrapper(f, f.name, sticker=True)
             if msg.text:
                 msg.uid = asyncio.run(
                     self.coolq_send_message(chat_type[0], chat_type[1], text + coolq_text_encode(msg.text))
