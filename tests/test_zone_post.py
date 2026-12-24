@@ -83,7 +83,8 @@ class ZonePostTest(unittest.IsolatedAsyncioTestCase):
     async def deliver(self, card_link=CARD_LINK, app="miniapp", bizsrc="qzone.shuoshuosharepicture"):
         meta = {"title": "「全文的开头...", "tag": "QQ空间", "preview": "https://m.qpic.cn/1", "jumpUrl": card_link}
         if app == "news":
-            meta.update(title="小明的说说", desc="全文的开头...", jumpUrl="mqqapi://qzoneschema/?schema=", pcJumpUrl=card_link)
+            meta.update(title="小明的说说", desc="全文的开头...", pcJumpUrl=card_link)
+            meta["jumpUrl"] = "mqqapi://qzoneschema/?schema="
         name = {"miniapp": "com.tencent.miniapp.lua", "news": "com.tencent.tuwen.lua"}[app]
         card = {"app": name, "view": app, "bizsrc": bizsrc, "meta": {app: meta}}
         messages = await self.client.call_msg_decorator("json", {"data": json.dumps(card)})
