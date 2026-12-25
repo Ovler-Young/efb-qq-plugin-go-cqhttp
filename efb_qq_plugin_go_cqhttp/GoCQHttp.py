@@ -708,16 +708,28 @@ class GoCQHttp(BaseClient):
                 context["event_description"] = "\u2139 Offline File Upload Event"
                 context["uid_prefix"] = "offline_file"
                 file_info_msg = ("Filename: {file[name]}\n" "File size: {file[size]}").format(file=context["file"])
+                # A friend's file can name its recipient too, so only the sender tells whose file it is.
+                is_self_sent = context["user_id"] == context["self_id"] and "target_id" in context
+                if is_self_sent:
+                    context["user_id"] = context["target_id"]
+                    context["_is_self_sent"] = True
                 user = await self.get_user_info(context["user_id"])
-                text = "{remark}({nickname}) uploaded a file to you\n"
+                if is_self_sent:
+                    text = "You uploaded a file to {remark}({nickname})\n"
+                else:
+                    text = "{remark}({nickname}) uploaded a file to you\n"
                 text = text.format(remark=user["remark"], nickname=user["nickname"]) + file_info_msg
                 context["message"] = text
                 chat = await self.chat_manager.build_efb_chat_as_private(context)
+                if is_self_sent:
+                    author = chat.self
+                else:
+                    author = await self.chat_manager.build_or_get_efb_member(chat, context)
                 msg = Message(
                     uid="__offline_file__.%s" % int(time.time()),
                     type=MsgType.Text,
                     chat=chat,
-                    author=await self.chat_manager.build_or_get_efb_member(chat, context),
+                    author=author,
                     text=context["event_description"] + "\n\n" + text,
                     deliver_to=coordinator.master,
                 )
@@ -1732,7 +1744,10 @@ class GoCQHttp(BaseClient):
             else:
                 efb_msg.chat = await self.chat_manager.build_efb_chat_as_private(context)
 
-        efb_msg.author = await self.chat_manager.build_or_get_efb_member(efb_msg.chat, context)
+        if context.get("_is_self_sent"):
+            efb_msg.author = efb_msg.chat.self
+        else:
+            efb_msg.author = await self.chat_manager.build_or_get_efb_member(efb_msg.chat, context)
         efb_msg.uid = str(context.get("user_id", "")) + "_" + str(uuid.uuid4()) + "_1"
         efb_msg.deliver_to = coordinator.master
         set_source_time(efb_msg, context)
@@ -1772,7 +1787,10 @@ class GoCQHttp(BaseClient):
             efb_msg.chat = await self.chat_manager.build_efb_chat_as_private(context)
         elif context["uid_prefix"] == "group_upload":
             efb_msg.chat = await self.chat_manager.build_efb_chat_as_group(context)
-        efb_msg.author = await self.chat_manager.build_or_get_efb_member(efb_msg.chat, context)
+        if context.get("_is_self_sent"):
+            efb_msg.author = efb_msg.chat.self
+        else:
+            efb_msg.author = await self.chat_manager.build_or_get_efb_member(efb_msg.chat, context)
         efb_msg.deliver_to = coordinator.master
         set_source_time(efb_msg, context)
         await async_send_messages_to_master(efb_msg)
