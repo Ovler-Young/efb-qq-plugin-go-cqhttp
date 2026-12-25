@@ -190,11 +190,23 @@ class GoCQHttp(BaseClient):
                 nickname = msg["sender"]["user_id"]
                 return {"data": {"text": f"{remark}（{nickname}）：\n"}, "type": "text"}
 
+        def _text_if_not_shown(element: dict[str, Any]) -> dict[str, Any]:
+            """The element of a forwarded message, or a text that names it if nothing would be shown for it."""
+            if element.get("type") == "file":
+                text = f"[文件] {element['data'].get('name', '')}"
+            elif element.get("type") == "forward" and not element["data"].get("content"):
+                text = "[嵌套转发无法读取]"
+            else:
+                return element
+            return {"data": {"text": text}, "type": "text"}
+
         async def forward_msgs_wrapper(msg_elements: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
             fmt_msgs: List[Dict] = []
             for msg in msg_elements:
                 content_list_key = "content" if "content" in msg else "message"
-                content_list = msg.get(content_list_key, [])
+                content_list = [_text_if_not_shown(element) for element in msg.get(content_list_key) or []]
+                if not content_list:
+                    content_list = [{"data": {"text": "[消息无法读取]"}, "type": "text"}]
                 header_text = await _prepare_forward_message_header(msg, content_list_key)
                 if msg.get("time"):
                     untimed = header_text["data"]["text"]

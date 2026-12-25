@@ -138,6 +138,34 @@ class MessagePartsTest(unittest.IsolatedAsyncioTestCase):
             ],
         )
 
+    async def test_what_a_forward_cannot_show_leaves_no_empty_place(self):
+        empty_forward = {"type": "forward", "data": {"id": "inner", "content": []}}
+        unread_forward = {"type": "forward", "data": {"id": "inner"}}
+        record = [
+            node("bob", []),
+            node("carol", [empty_forward]),
+            node("dave", [text("see "), unread_forward]),
+            node("outer", [node("eve", [], time=MIDNIGHT)]),
+            node("frank", [{"type": "dice", "data": {"value": "1"}}]),
+            node("grace", [PICTURE]),
+        ]
+        parts = await self.deliver([FORWARD], record)
+
+        self.assertEqual(
+            shown(parts),
+            [
+                (
+                    f"合并转发消息开始\n{LINE}\nbob：\n[消息无法读取]\n{LINE}\ncarol：\n[嵌套转发无法读取]\n{LINE}\n"
+                    f"dave：\nsee [嵌套转发无法读取]\n{LINE}\neve [2025-12-24 00:00:00]：\n[消息无法读取]\n{LINE}\n"
+                    "frank：\n"
+                ),
+                "Unsupported message type: dice",
+                f"\n{LINE}\ngrace：\n",
+                MsgType.Image,
+                f"\n{LINE}\n合并转发消息结束",
+            ],
+        )
+
     async def test_inner_messages_show_when_they_were_sent(self):
         inner = node("eve", [text("deep"), FACE], time=MIDNIGHT + 3)
         nested = node("outer", [node("dave", [text("in")], time=MIDNIGHT + 2), node("outer", [inner], time=1)], time=1)
@@ -165,7 +193,7 @@ class MessagePartsTest(unittest.IsolatedAsyncioTestCase):
                         MsgType.Image,
                         MsgType.Image,
                         (
-                            f"🙂\n{LINE}\ncarl（6） [2025-12-24 00:00:01]：\n\n{LINE}\n"
+                            f"🙂\n{LINE}\ncarl（6） [2025-12-24 00:00:01]：\n[文件] a.txt\n{LINE}\n"
                             f"dave [2025-12-24 00:00:02]：\nin\n{LINE}\neve [2025-12-24 00:00:03]：\ndeep🙂\n{LINE}\n"
                             f"frank：\nno time\n{LINE}\ngrace：\nzero\n{LINE}\n合并转发消息结束"
                         ),
