@@ -885,6 +885,14 @@ class QQMsgProcessor:
         efb_msg = Message(type=MsgType.Text, text=f"QQ红包: {data['title']}")
         return [efb_msg]
 
+    def qq_dice_wrapper(self, data, _: Chat = None):
+        return [Message(type=MsgType.Text, text=f"[骰子] {data['value']}")]
+
+    def qq_rps_wrapper(self, data, _: Chat = None):
+        value = str(data["value"])
+        result = {"0": "石头", "1": "剪刀", "2": "布"}.get(value, value)
+        return [Message(type=MsgType.Text, text=f"[猜拳] {result}")]
+
     def qq_file_wrapper(self, data, _: Chat = None):
         # no need to return, the async_download_file and handle_group_file_upload_msg handle it
         return []

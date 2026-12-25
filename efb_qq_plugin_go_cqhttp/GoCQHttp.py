@@ -38,6 +38,7 @@ from quart.app import Quart
 from .ChatMgr import ChatManager
 from .Exceptions import (
     CoolQAPIFailureException,
+    CoolQClientException,
     CoolQDisconnectedException,
     CoolQOfflineException,
 )
@@ -884,33 +885,23 @@ class GoCQHttp(BaseClient):
             """
 
             self.logger.debug(repr(context))
-            group_info = await self.get_group_info(context["group_id"])
+            group_id = context["group_id"]
+            group_info = await self.get_group_info(group_id)
+            group_name = group_id if group_info is None else group_info["group_name"]
             context["uid_prefix"] = "group_request"
-            context["group_name"] = "[Request]" + group_info["group_name"]
-            group_name = group_id = context["group_id"]
+            context["group_name"] = f"[Request]{group_name}"
             context["group_id"] = str(group_id) + "_notification"
             context["event_description"] = "\u2139 New Group Join Request"
-            original_group = await self.get_group_info(group_id, False)
-            if original_group is not None and "group_name" in original_group:
-                group_name = original_group["group_name"]
             msg = Message()
             msg.uid = "group" + "_" + context["group_id"]
             msg.author = (self.chat_manager.build_efb_chat_as_system_user(context)).other
             msg.chat = await self.chat_manager.build_efb_chat_as_group(context)
             msg.deliver_to = coordinator.master
             msg.type = MsgType.Text
-            name = ""
-            if not await self.get_friend_remark(context["user_id"]):
-                name = "{}({})[{}] ".format(
-                    (await self.get_stranger_info(context["user_id"]))["nickname"],
-                    await self.get_friend_remark(context["user_id"]),
-                    context["user_id"],
-                )
-            else:
-                name = "{}[{}] ".format(
-                    (await self.get_stranger_info(context["user_id"]))["nickname"],
-                    context["user_id"],
-                )
+            user = await self.get_user_info(context["user_id"])
+            # Someone without a remark has the nickname in its place.
+            remark = "" if user["remark"] == user["nickname"] else f"({user['remark']})"
+            name = f"{user['nickname']}{remark}[{context['user_id']}] "
             msg.text = "{} wants to join the group {}({}). \nHere is the comment: {}".format(
                 name, group_name, group_id, context["comment"]
             )
@@ -1545,9 +1536,9 @@ class GoCQHttp(BaseClient):
                 try:
                     await self.update_friend_list()
                     await self.update_group_list()
-                except CoolQAPIFailureException as ex:
+                except CoolQClientException as ex:
                     if self.update_repeat_counter < 3:
-                        self.deliver_alert_to_master(("Errors occurred when updating contacts: ") + (ex.message))
+                        self.deliver_alert_to_master(f"Errors occurred when updating contacts: {ex}")
                         self.update_repeat_counter += 1
                 else:
                     self.update_repeat_counter = 0
