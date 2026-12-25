@@ -1,4 +1,5 @@
 import asyncio
+import copy
 import tempfile
 import unittest
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -43,7 +44,9 @@ class PrivateFileTest(unittest.IsolatedAsyncioTestCase):
 
     async def deliver(self, sender, download=None, size=5, **target):
         async def api(func_name, user_id=None, **_):
-            return {"get_friend_list": list(USERS.values()), "get_stranger_info": USERS.get(user_id)}.get(func_name)
+            # Copies, as the plugin fills empty remarks in what it gets.
+            users = copy.deepcopy(USERS)
+            return {"get_friend_list": list(users.values()), "get_stranger_info": users.get(user_id)}.get(func_name)
 
         event = {
             "post_type": "notice",
@@ -67,11 +70,11 @@ class PrivateFileTest(unittest.IsolatedAsyncioTestCase):
         return sent
 
     def check(self, sent, chat, author, notice):
-        # The same alias as for texts: with another one, the master channel renames the chat for every file.
-        alias = USERS[chat]["remark"] or USERS[chat]["nickname"]
-        self.assertEqual(
-            [(m.chat.uid, m.chat.alias, m.author.uid) for m in sent], [(f"private_{chat}", alias, author)] * 2
-        )
+        # Without the remark, the master channel renames the chat for every file.
+        alias = USERS[chat]["remark"] or None
+        self.assertEqual([(m.chat.uid, m.chat.alias) for m in sent], [(f"private_{chat}", alias)] * 2)
+        author_alias = None if author == "__self__" else alias
+        self.assertEqual([(m.author.uid, m.author.alias) for m in sent], [(author, author_alias)] * 2)
         self.assertIn(f"\n\n{notice}\nFilename: a.txt\nFile size: ", sent[0].text)
 
     def check_file(self, message):
@@ -107,6 +110,10 @@ class PrivateFileTest(unittest.IsolatedAsyncioTestCase):
     async def test_own_file_to_a_friend_without_a_remark(self):
         sent = await self.deliver(ME, target_id=FRIEND_WITHOUT_REMARK)
         self.check(sent, FRIEND_WITHOUT_REMARK, "__self__", "You uploaded a file to carol(carol)")
+
+    async def test_file_of_a_friend_without_a_remark(self):
+        sent = await self.deliver(FRIEND_WITHOUT_REMARK, target_id=ME)
+        self.check(sent, FRIEND_WITHOUT_REMARK, str(FRIEND_WITHOUT_REMARK), "carol(carol) uploaded a file to you")
 
     async def test_own_file_from_a_client_that_does_not_name_the_recipient(self):
         self.check(await self.deliver(ME), ME, str(ME), "alice(alice) uploaded a file to you")
