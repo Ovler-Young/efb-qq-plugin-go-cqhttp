@@ -13,6 +13,7 @@ from efb_qq_plugin_go_cqhttp.MsgDecorator import MASTER_HEADER_LENGTH
 from efb_qq_plugin_go_cqhttp.Utils import CUSTOM_EMOJI_VENDOR_KEY
 
 PART_KEY = "blueset.telegram.message_part"
+REPLY_KEY = "blueset.telegram.reply_to"
 SENT_KEY = "blueset.telegram.sent_time"
 SENT_AT = 1765877871
 SELF = 10
@@ -74,7 +75,7 @@ class MessagePartsTest(unittest.IsolatedAsyncioTestCase):
         self.client.get_qq_uid = AsyncMock(return_value=SELF)
         self.client.qq_face_map = lambda: {14: {"custom_emoji_id": "5", "emoji": "🙂"}}
 
-    async def deliver(self, elements, record=()):
+    async def deliver(self, elements, record=(), **original):
         context = {
             "message": copy.deepcopy(elements),
             "message_type": "group",
@@ -84,10 +85,11 @@ class MessagePartsTest(unittest.IsolatedAsyncioTestCase):
             "message_id": 7,
             "time": SENT_AT,
         }
+        answer = {"messages": copy.deepcopy(record), **original}
         sent = []
         plugin = "efb_qq_plugin_go_cqhttp.GoCQHttp"
         with (
-            patch.object(self.client, "coolq_api_query", AsyncMock(return_value={"messages": copy.deepcopy(record)})),
+            patch.object(self.client, "coolq_api_query", AsyncMock(return_value=answer)),
             patch.object(self.client.msg_decorator, "qq_image_wrapper", image_wrapper),
             patch.object(coordinator, "master", MagicMock(), create=True),
             patch(f"{plugin}.async_send_messages_to_master", AsyncMock(side_effect=sent.append)),
@@ -120,6 +122,24 @@ class MessagePartsTest(unittest.IsolatedAsyncioTestCase):
         ((start, end, emoji),) = parts[3].vendor_specific[CUSTOM_EMOJI_VENDOR_KEY]
         self.assertEqual((parts[3].text[start:end], emoji), ("🙂", "5"))
         self.assertNotIn(CUSTOM_EMOJI_VENDOR_KEY, parts[0].vendor_specific)
+
+    async def test_every_part_of_a_reply_names_the_answered_message(self):
+        # Without "qq" and "text", the client is asked for the answered message.
+        for data in ({"id": "-5"}, {"id": "-5", "qq": "3", "text": "hi"}):
+            with self.subTest(data=data):
+                parts = await self.deliver(
+                    [{"type": "reply", "data": data}, text("yes"), PICTURE], sender={"user_id": 3}, raw_message="hi"
+                )
+                self.assertEqual(shown(parts), [f"「alice（alice）：hi」\n{LINE}\nyes", MsgType.Image])
+                self.assertEqual(
+                    [(part.vendor_specific[REPLY_KEY], part.target) for part in parts], [("1_-5", None)] * 2
+                )
+
+    async def test_a_reply_inside_a_forward_does_not_make_the_forward_a_reply(self):
+        inner = {"type": "reply", "data": {"id": "-5", "qq": "3", "text": "hi"}}
+        (forward,) = await self.deliver([FORWARD], [node("bob", [inner, text("yes")])])
+        self.assertIn(f"「alice（alice）：hi」\n{LINE}\nyes", forward.text)
+        self.assertNotIn(REPLY_KEY, forward.vendor_specific)
 
     async def test_forwarded_pictures_follow_the_line_of_their_sender(self):
         nested = node("outer", [node("carol", [text("look"), BROKEN]), node("dave", [PICTURE], user_id=5)])

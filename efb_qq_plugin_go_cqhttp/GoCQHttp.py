@@ -46,6 +46,7 @@ from .image_cache import ImageCacheIndex
 from .Utils import (
     MESSAGE_PART_VENDOR_KEY,
     QQ_STICKER_VENDOR_KEY,
+    REPLY_TO_VENDOR_KEY,
     SENT_TIME_VENDOR_KEY,
     TELEGRAM_STICKER_VENDOR_KEY,
     load_qq_face_map,
@@ -515,6 +516,10 @@ class GoCQHttp(BaseClient):
 
                 main_text, messages, at_dict, emoji_list = await message_elements_wrapper(context, msg_elements, chat)
 
+                # Only the message's own reply counts: the messages inside a forward can be replies as well.
+                answered = next(
+                    (element["data"].get("id") for element in msg_elements if element["type"] == "reply"), None
+                )
                 parts = self.msg_decorator.qq_text_cut_wrapper(main_text, messages, at_dict, emoji_list)
                 for i, efb_msg in enumerate(parts):
                     efb_msg.uid = (
@@ -533,6 +538,8 @@ class GoCQHttp(BaseClient):
                             "number": i + 1,
                             "total": len(parts),
                         }
+                    if answered:
+                        efb_msg.vendor_specific[REPLY_TO_VENDOR_KEY] = f"{chat.uid.split('_')[-1]}_{answered}"
                     # if qq_uid != '80000000':
 
                     # Append discuss group into group list

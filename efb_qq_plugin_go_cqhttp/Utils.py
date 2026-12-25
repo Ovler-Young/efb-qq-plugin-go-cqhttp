@@ -865,6 +865,10 @@ SENT_TIME_VENDOR_KEY = "blueset.telegram.sent_time"
 # {"id": the QQ message id, "number": 1 to total, "total": how many there are}.
 MESSAGE_PART_VENDOR_KEY = "blueset.telegram.message_part"
 
+# On each message made from a QQ message that answers another one: the uid of the answered message, for the log of the
+# Telegram master. The text quotes that message already; with a `target`, Telegram would show the reply a second time.
+REPLY_TO_VENDOR_KEY = "blueset.telegram.reply_to"
+
 
 def set_source_time(msg: Message, context: dict[str, Any]):
     """Pass on the `source_time` of the event `msg` was made from; events that arrive live have none."""
