@@ -1,11 +1,12 @@
 import asyncio
 import json
 import socket
+import tempfile
 import unittest
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx
-from ehforwarderbot import coordinator
+from ehforwarderbot import MsgType, coordinator
 from ehforwarderbot.__main__ import exit_event
 from ehforwarderbot.channel import SlaveChannel
 from hypercorn.asyncio import serve
@@ -29,6 +30,12 @@ EVENT = {
     "message": [{"type": "text", "data": {"text": "hello"}}],
     "sender": {"user_id": 10001, "nickname": "bob"},
 }
+FILE = {"name": "a.txt", "size": 5, "url": "https://example.com/f"}
+NOTICE_OF_BOB = {"post_type": "notice", "time": 1765877871, "self_id": 10000, "user_id": 10001}
+FILE_NOTICES = [
+    NOTICE_OF_BOB | {"notice_type": "group_upload", "group_id": GROUP, "file": {**FILE, "id": "/f", "busid": 102}},
+    NOTICE_OF_BOB | {"notice_type": "offline_file", "target_id": 10000, "file": FILE},
+]
 MODULE = "efb_qq_plugin_go_cqhttp.GoCQHttp"
 NOTICE = "[暂不支持该消息类型，请用手机QQ查看]"
 
@@ -57,14 +64,17 @@ class AnswerAfterDeliveryTest(unittest.IsolatedAsyncioTestCase):
             "get_group_list": [{"group_id": GROUP, "group_name": "group"}],
             "get_group_member_list": [MEMBER],
             "get_stranger_info": MEMBER,
+            "get_group_file_url": {"url": FILE["url"]},
         }
 
     async def asyncSetUp(self):
         self.delivering, self.release, self.delivered = asyncio.Event(), asyncio.Event(), []
+        self.downloading, self.downloaded, self.downloads = asyncio.Event(), asyncio.Event(), 0
         for patcher in (
             patch.object(self.client, "coolq_api_query", self.query),
             patch.object(coordinator, "master", MagicMock(), create=True),
             patch(f"{MODULE}.async_send_messages_to_master", self.deliver),
+            patch(f"{MODULE}.download_file_with_limit", self.download),
         ):
             patcher.start()
             self.addCleanup(patcher.stop)
@@ -98,9 +108,17 @@ class AnswerAfterDeliveryTest(unittest.IsolatedAsyncioTestCase):
         await self.release.wait()
         self.delivered.append(message)
 
-    async def post(self, timeout=5, **changes):
+    async def download(self, *_, **__):
+        self.downloads += 1
+        self.downloading.set()
+        await self.downloaded.wait()
+        file = tempfile.NamedTemporaryFile()  # noqa: SIM115 - closed by the cleanup below
+        self.addCleanup(file.close)
+        return file
+
+    async def post(self, event=EVENT, timeout=5, **changes):
         async with httpx.AsyncClient(trust_env=False, timeout=timeout) as http:
-            return (await http.post(self.url, json=EVENT | changes, headers={"X-Self-ID": "1"})).status_code
+            return (await http.post(self.url, json=event | changes, headers={"X-Self-ID": "1"})).status_code
 
     async def test_answers_once_the_message_is_delivered(self):
         request = asyncio.create_task(self.post())
@@ -209,3 +227,75 @@ class AnswerAfterDeliveryTest(unittest.IsolatedAsyncioTestCase):
             answer.set()
             self.assertEqual(await album, 204)
         self.assertEqual([m.chat.uid for m in self.delivered], ["group_2", "group_1", "group_1"])
+
+    async def test_a_file_that_a_stop_of_efb_cuts_off_comes_with_the_next_run(self):
+        self.release.set()
+        for notice in FILE_NOTICES:
+            with self.subTest(notice["notice_type"]):
+                self.delivered.clear()
+                self.downloading.clear()
+                self.downloaded.clear()
+                request = asyncio.create_task(self.post(notice, timeout=1.5))
+                await asyncio.wait_for(self.downloading.wait(), 5)
+                exit_event.set()
+                self.downloaded.set()
+                with self.assertRaises(httpx.ReadTimeout):
+                    await request
+                before = [message.uid for message in self.delivered]
+
+                self.delivered.clear()
+                self.client._file_tasks.clear()  # The next run knows nothing of this one.
+                exit_event.clear()
+                self.assertEqual(await self.post(notice), 204)
+                self.assertEqual([message.type for message in self.delivered], [MsgType.Text, MsgType.File])
+                # The master delivers a uid once, and drops what comes while EFB exits.
+                self.assertEqual([message.uid for message in self.delivered], before)
+                self.assertEqual(len(set(before)), 2)
+
+    async def test_a_file_notice_posted_again_during_the_download_does_not_start_another(self):
+        self.release.set()
+        for notice in FILE_NOTICES:
+            with self.subTest(notice["notice_type"]):
+                self.delivered.clear()
+                self.downloaded.clear()
+                self.downloads = 0
+                with self.assertRaises(httpx.ReadTimeout):
+                    await self.post(notice, timeout=0.5)
+                again = asyncio.create_task(self.post(notice))
+                await asyncio.sleep(0.3)
+                self.assertFalse(again.done())
+                self.downloaded.set()
+                self.assertEqual(await again, 204)
+                # The download can also end while the client waits to post the notice again.
+                self.assertEqual(await self.post(notice), 204)
+                self.assertEqual([message.type for message in self.delivered], [MsgType.Text, MsgType.File])
+                self.assertEqual(self.downloads, 1)
+
+    async def test_a_file_that_is_sent_twice_arrives_twice(self):
+        self.release.set()
+        self.downloaded.set()
+        for notice in FILE_NOTICES:
+            with self.subTest(notice["notice_type"]):
+                self.delivered.clear()
+                for time in (1765877871, 1765877872):
+                    self.assertEqual(await self.post(notice, time=time), 204)
+                self.assertEqual([message.type for message in self.delivered], [MsgType.Text, MsgType.File] * 2)
+                self.assertEqual(len({message.uid for message in self.delivered}), 4)
+
+    async def test_a_file_notice_that_failed_is_handled_when_it_is_posted_again(self):
+        self.release.set()
+        self.downloaded.set()
+        url, self.api["get_group_file_url"] = self.api["get_group_file_url"], CoolQDisconnectedException("gone")
+        with self.assertLogs(MODULE, "ERROR") as logs:
+            self.assertEqual(await self.post(FILE_NOTICES[0]), 204)
+        self.assertIn("CoolQDisconnectedException: gone", logs.output[0])
+        self.api["get_group_file_url"] = url
+        self.assertEqual(await self.post(FILE_NOTICES[0]), 204)
+        self.assertEqual(self.delivered[-1].type, MsgType.File)
+
+    async def test_the_text_for_a_file_without_a_link_has_a_uid_of_its_own(self):
+        self.release.set()
+        self.api["get_group_file_url"] = CoolQAPIFailureException("no such file")
+        too_large = {**FILE_NOTICES[0]["file"], "size": 51 * 1024 * 1024}
+        self.assertEqual(await self.post(FILE_NOTICES[0], file=too_large), 204)
+        self.assertEqual(len({message.uid for message in self.delivered}), 2)
