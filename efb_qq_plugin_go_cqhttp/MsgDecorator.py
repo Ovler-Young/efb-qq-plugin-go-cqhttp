@@ -14,7 +14,7 @@ from typing import IO, TYPE_CHECKING
 import httpx
 import magic
 from ehforwarderbot import Chat, Message, MsgType, coordinator
-from ehforwarderbot.message import LinkAttribute, LocationAttribute, Substitutions
+from ehforwarderbot.message import Substitutions
 from PIL import Image
 
 from .image_cache import md5_of_file
@@ -25,7 +25,6 @@ from .Utils import (
     cached_image,
     cq_get_image,
     download_error,
-    download_file,
     download_voice,
     download_file_with_limit,
     DownloadTooLargeError,
@@ -213,9 +212,7 @@ class QQMsgProcessor:
         efb_file = await cached_image(data["url"], data.get("file"), max_bytes=limit or None)
         try:
             if efb_file is None:
-                efb_file = (
-                    await cq_get_image(data["url"], max_bytes=limit) if limit else await cq_get_image(data["url"])
-                )
+                efb_file = await cq_get_image(data["url"], max_bytes=limit or None)
             if efb_file is None:
                 efb_file = await retry_image_by_md5(data["url"], data.get("file"), max_bytes=limit or None)
         except DownloadTooLargeError:
@@ -355,87 +352,6 @@ class QQMsgProcessor:
             return [no_sound]
         return [Message(type=MsgType.Audio, file=file, path=file.name, mime=mime)]
 
-    def qq_share_wrapper(self, data, _: Chat = None):
-        efb_msg = Message(
-            type=MsgType.Link,
-            text="",
-            attributes=LinkAttribute(
-                title="" if "title" not in data else data["title"],
-                description="" if "content" not in data else data["content"],
-                image="" if "image" not in data else data["image"],
-                url=data["url"],
-            ),
-        )
-        return [efb_msg]
-
-    def qq_location_wrapper(self, data, _: Chat = None):
-        efb_msg = Message(
-            text=data["content"],
-            type=MsgType.Location,
-            attributes=LocationAttribute(longitude=float(data["lon"]), latitude=float(data["lat"])),
-        )
-        return [efb_msg]
-
-    def qq_shake_wrapper(self, _, __: Chat = None):
-        efb_msg = Message(type=MsgType.Text, text=("[Your friend shakes you!]"))
-        return [efb_msg]
-
-    def qq_contact_wrapper(self, data, _: Chat = None):
-        uid = data["id"]
-        contact_type = data["type"]
-        efb_msg = Message(
-            type=MsgType.Text,
-            text=("Chat Recommendation Received\nID: {}\nType: {}").format(uid, contact_type),
-        )
-        return [efb_msg]
-
-    def qq_bface_wrapper(self, _, __: Chat = None):
-        efb_msg = Message(
-            type=MsgType.Unsupported,
-            text=("[Here comes the BigFace Emoji, please check it on your phone]"),
-        )
-        return [efb_msg]
-
-    def qq_small_face_wrapper(self, data, chat: Chat = None):
-        # todo this function's maybe not necessary?
-        pass
-
-    def qq_sign_wrapper(self, data, _: Chat = None):
-        location = ("at {}").format(data["location"]) if "location" in data else ("at Unknown Place")
-        title = "" if "title" not in data else (("with title {}").format(data["title"]))
-        efb_msg = Message(
-            type=MsgType.Text,
-            text=("signed in {location} {title}").format(title=title, location=location),
-        )
-        return [efb_msg]
-
-    async def qq_rich_wrapper(self, data: dict, chat: Chat = None):  # Buggy, Help needed
-        efb_messages = list()
-        efb_msg = Message(
-            type=MsgType.Unsupported,
-            text=("[Here comes the Rich Text, dumping...] \n"),
-        )
-        for key, value in data.items():
-            efb_msg.text += key + ": " + value + "\n"
-        efb_messages.append(efb_msg)
-        # Optimizations for rich messages
-        # Group Broadcast
-        _ = await self.qq_group_broadcast_wrapper(data, chat)
-        if _ is not None:
-            efb_messages.append(_)
-
-        return efb_messages
-
-    def qq_music_wrapper(self, data, _: Chat = None):
-        efb_msg = Message()
-        if data["type"] == "163":  # Netease Cloud Music
-            efb_msg.type = MsgType.Text
-            efb_msg.text = "https://music.163.com/#/song?id=" + data["id"]
-        else:
-            efb_msg.type = MsgType.Text
-            efb_msg.text = data["text"]
-        return [efb_msg]  # todo Port for other music platform
-
     def qq_text_simple_wrapper(self, text: str, ats: dict, emoji_list=None):  # This cute function only accepts string!
         efb_msg = Message()
         efb_msg.type = MsgType.Text
@@ -517,63 +433,6 @@ class QQMsgProcessor:
         efb_msg.mime = mime
         efb_msg.filename = data["filename"]
         return efb_msg
-
-    async def qq_group_broadcast_wrapper(self, data, chat: Chat):
-        try:
-            at_list = {}
-            content_data = json.loads(data["content"])
-            text_data = base64.b64decode(content_data["mannounce"]["text"]).decode("UTF-8")
-            title_data = base64.b64decode(content_data["mannounce"]["title"]).decode("UTF-8")
-            text = "［群公告］ 【{title}】\n{text}".format(title=title_data, text=text_data)
-
-            substitution_begin = len(text) + 1
-            substitution_end = len(text) + len("@all") + 2
-            text += " @all "
-
-            at_list[(substitution_begin, substitution_end)] = chat.self
-
-            if "pic" in content_data["mannounce"]:  # Picture Attached
-                # Assuming there's only one picture
-                data["url"] = "http://gdynamic.qpic.cn/gdynamic/{}/628".format(
-                    content_data["mannounce"]["pic"][0]["url"]
-                )
-                efb_message = (await self.qq_image_wrapper(data))[0]
-                efb_message.text = text
-                efb_message.substitutions = Substitutions(at_list)
-                return [efb_message]
-            else:
-                return self.qq_text_simple_wrapper(text, at_list)
-        except Exception:
-            return await self.qq_group_broadcast_alternative_wrapper(data, chat)
-
-    async def qq_group_broadcast_alternative_wrapper(self, data, chat: Chat):
-        try:
-            at_list = {}
-            content_data = json.loads(data["content"])
-            group_id = content_data["mannounce"]["gc"]
-            notice_raw_data = await self.inst.coolq_api_query("_get_group_notice", group_id=group_id)
-            notice_data = json.loads(notice_raw_data)
-            title_data = html.unescape(notice_data[0]["msg"]["title"])
-            text_data = html.unescape(notice_data[0]["msg"]["text"])
-            text = "［群公告］ 【{title}】\n{text}".format(title=title_data, text=text_data)
-
-            substitution_begin = len(text) + 1
-            substitution_end = len(text) + len("@all") + 2
-            text += " @all "
-
-            at_list[(substitution_begin, substitution_end)] = chat.self
-
-            if "pics" in html.unescape(notice_data[0]["msg"]):  # Picture Attached
-                # Assuming there's only one picture
-                data["url"] = "http://gdynamic.qpic.cn/gdynamic/{}/628".format(notice_data[0]["msg"]["pics"][0]["id"])
-                efb_message = (await self.qq_image_wrapper(data))[0]
-                efb_message.text = text
-                efb_message.substitutions = Substitutions(at_list)
-                return [efb_message]
-            else:
-                return self.qq_text_simple_wrapper(text, at_list)
-        except Exception:
-            return None
 
     def qq_xml_wrapper(self, data, _: Chat = None):
         efb_msg = Message()
@@ -1000,17 +859,7 @@ class QQMsgProcessor:
         limit = getattr(self.inst, "file_size_limit_bytes", None)
         efb_msg = Message()
         try:
-            if limit:
-                efb_file = await download_file_with_limit(data["url"], max_bytes=limit)
-            else:
-                efb_file = await download_file(data["url"])
-
-            if efb_file is None:
-                efb_msg.type = MsgType.Text
-                efb_msg.text = f"[Video download failed locally, but receiving platform may still be able to load it]\n{data.get('url', '')}"
-                self.logger.warning("Failed to download video from URL: %s", without_rkey(data.get("url", "N/A")))
-                return [efb_msg]
-
+            efb_file = await download_file_with_limit(data["url"], max_bytes=limit or None)
             efb_msg.type = MsgType.Video
             efb_msg.file = efb_file
             mime = await asyncio.to_thread(magic.from_file, efb_msg.file.name, mime=True)

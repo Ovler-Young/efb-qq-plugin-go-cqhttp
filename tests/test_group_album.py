@@ -131,7 +131,11 @@ class GroupAlbumUploadTest(unittest.IsolatedAsyncioTestCase):
             "picNum": 1,
         }
         card = {"app": "com.tencent.feed.lua", "bizsrc": "group_album.upload", "meta": {"feed": feed}}
-        with patch(f"{MODULE}.cq_get_image", self.download), patch(f"{MODULE}.download_file", self.download):
+
+        def fetch(url, max_bytes):
+            return self.download(url)
+
+        with patch(f"{MODULE}.cq_get_image", fetch), patch(f"{MODULE}.download_file_with_limit", fetch):
             messages = await self.client.call_msg_decorator(
                 "json", {"data": json.dumps(card)}, SimpleNamespace(uid=chat)
             )

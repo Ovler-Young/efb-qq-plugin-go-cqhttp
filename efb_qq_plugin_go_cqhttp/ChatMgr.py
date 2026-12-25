@@ -69,37 +69,28 @@ class ChatManager:
         Should be cached
         """
 
-        is_discuss = False if context["message_type"] == "group" else True
-        chat_uid = context["discuss_id"] if is_discuss else context["group_id"]
-        efb_chat = GroupChat(channel=self.channel, uid=str(chat_uid))
-        if not is_discuss:
-            efb_chat.uid = "group" + "_" + str(chat_uid)
-            i = await self.channel.QQClient.get_group_info(chat_uid)
-            if i is not None:
-                efb_chat.name = str(i["group_name"]) if "group_name" not in context else str(context["group_name"])
-            else:
-                efb_chat.name = str(chat_uid)
-            efb_chat.vendor_specific = {"is_discuss": False}
-            if update_member:
-                members = await self.channel.QQClient.get_group_member_list(chat_uid, False)
-                if members:
-                    get_remark = self.channel.QQClient.get_friend_remark
-                    try:
-                        remarks = {member["user_id"]: await get_remark(member["user_id"]) for member in members}
-                    except CoolQClientException as e:
-                        self.logger.warning("Failed to load the friend remarks for group %s: %s", chat_uid, e)
-                        remarks = {}
-                    for member in members:
-                        efb_chat.add_member(
-                            name=str(remarks.get(member["user_id"]) or member["nickname"]),
-                            alias=str(member["card"]),
-                            uid=str(member["user_id"]),
-                        )
+        chat_uid = context["group_id"]
+        efb_chat = GroupChat(channel=self.channel, uid="group" + "_" + str(chat_uid))
+        i = await self.channel.QQClient.get_group_info(chat_uid)
+        if i is not None:
+            efb_chat.name = str(i["group_name"]) if "group_name" not in context else str(context["group_name"])
         else:
-            efb_chat.uid = "discuss" + "_" + str(chat_uid)
-            efb_chat.name = "Discuss Group" + "_" + str(chat_uid)
-            # todo Find a way to distinguish from different discuss group
-            efb_chat.vendor_specific = {"is_discuss": True}
+            efb_chat.name = str(chat_uid)
+        if update_member:
+            members = await self.channel.QQClient.get_group_member_list(chat_uid, False)
+            if members:
+                get_remark = self.channel.QQClient.get_friend_remark
+                try:
+                    remarks = {member["user_id"]: await get_remark(member["user_id"]) for member in members}
+                except CoolQClientException as e:
+                    self.logger.warning("Failed to load the friend remarks for group %s: %s", chat_uid, e)
+                    remarks = {}
+                for member in members:
+                    efb_chat.add_member(
+                        name=str(remarks.get(member["user_id"]) or member["nickname"]),
+                        alias=str(member["card"]),
+                        uid=str(member["user_id"]),
+                    )
         return efb_chat
 
     def build_efb_chat_as_anonymous_user(self, chat: Chat, context):

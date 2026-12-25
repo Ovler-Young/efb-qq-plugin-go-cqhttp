@@ -93,8 +93,6 @@ class GoCQHttp(BaseClient):
     :attr group_list: List of groups
     :attr group_dict: mapping from group id to group info
     :attr group_member_dict: mapping from group id to a dict ["members, "time]
-    :attr group_member_info_dict: UNUSED
-    :attr discuss_list: List of discusses group
     :attr extra_group_list: List of extra groups
     """
 
@@ -113,8 +111,6 @@ class GoCQHttp(BaseClient):
     group_list: List[Dict] = []
     group_dict: Dict[int, dict] = {}
     group_member_dict: Dict[int, Dict[str, Any]] = {}
-    group_member_info_dict: Dict[Tuple[int, int], dict] = {}
-    discuss_list: List[Dict] = []
     extra_group_list: List[Dict] = []
     repeat_counter = 0
     update_repeat_counter = 0
@@ -250,7 +246,6 @@ class GoCQHttp(BaseClient):
             + `face`: Set `main_text` to the corresponding emoji; a big face (`type=sticker`) becomes a picture.
                     A small face that has a Telegram custom emoji gets that sticker's own emoji as `main_text`
                     and its range goes to `emoji_list`
-            + `sface`: Set `main_text` to ❓
             + `at`: get the card name of the user in the group, and set `main_text` to `@card_name`
                     Store the dict ((startPosition, endPosition), chat) to `at_list`
             + `reply`: Set `main_text` with the customized information
@@ -281,8 +276,6 @@ class GoCQHttp(BaseClient):
                         main_text = qq_emoji_list[qq_face]
                     else:
                         main_text = qq_face_names.get(qq_face, "\u2753")  # ❓
-            elif msg_type == "sface":
-                main_text = "\u2753"  # ❓
             elif msg_type == "at":
                 # todo Recheck if bug exists
                 g_id = context["group_id"]
@@ -519,10 +512,8 @@ class GoCQHttp(BaseClient):
                             else:
                                 context["alias"] = user["remark"]
                             author = await self.chat_manager.build_or_get_efb_member(chat, context)
-                    elif context["message_type"] == "private":
-                        author = chat.other
                     else:
-                        author = await self.chat_manager.build_or_get_efb_member(chat, context)
+                        author = chat.other
                 else:  # anonymous user in group
                     author = self.chat_manager.build_efb_chat_as_anonymous_user(chat, context)
 
@@ -553,10 +544,6 @@ class GoCQHttp(BaseClient):
                     if answered:
                         efb_msg.vendor_specific[REPLY_TO_VENDOR_KEY] = f"{chat.uid.split('_')[-1]}_{answered}"
                     # if qq_uid != '80000000':
-
-                    # Append discuss group into group list
-                    if context["message_type"] == "discuss" and efb_msg.chat not in self.discuss_list:
-                        self.discuss_list.append(efb_msg.chat)
 
                     efb_msg.deliver_to = coordinator.master
                     await async_send_messages_to_master(efb_msg)
@@ -902,7 +889,6 @@ class GoCQHttp(BaseClient):
             context["group_name"] = "[Request]" + group_info["group_name"]
             group_name = group_id = context["group_id"]
             context["group_id"] = str(group_id) + "_notification"
-            context["message_type"] = "group"
             context["event_description"] = "\u2139 New Group Join Request"
             original_group = await self.get_group_info(group_id, False)
             if original_group is not None and "group_name" in original_group:
@@ -1065,13 +1051,12 @@ class GoCQHttp(BaseClient):
             return {"status": 1}
 
     async def get_groups(self) -> List:
-        # todo Add support for discuss group iteration
         await self.update_group_list()  # Force update group list
         res = self.group_list
         # res = self.coolq_bot.get_group_list()
         groups = []
         for i in range(len(res)):
-            context = {"message_type": "group", "group_id": res[i]["group_id"]}
+            context = {"group_id": res[i]["group_id"]}
             efb_chat = await self.chat_manager.build_efb_chat_as_group(context)
             groups.append(efb_chat)
         for i in range(len(self.extra_group_list)):
@@ -1082,13 +1067,10 @@ class GoCQHttp(BaseClient):
                     break
             if does_exist:
                 continue
-            context = {
-                "message_type": "group",
-                "group_id": self.extra_group_list[i]["group_id"],
-            }
+            context = {"group_id": self.extra_group_list[i]["group_id"]}
             efb_chat = await self.chat_manager.build_efb_chat_as_group(context)
             groups.append(efb_chat)
-        return groups + self.discuss_list
+        return groups
 
     async def get_friends(self) -> List:
         """
@@ -1394,15 +1376,12 @@ class GoCQHttp(BaseClient):
         except NetworkError as e:
             raise CoolQDisconnectedException(("Unable to connect to CoolQ Client!" "Error Message:\n{}").format(str(e)))
         except aiocqhttp.Error as ex:
-            api_ex = CoolQAPIFailureException(
+            raise CoolQAPIFailureException(
                 "CoolQ HTTP API encountered an error!\nStatus Code:{} Return Code:{}".format(
                     ex.status_code if hasattr(ex, "status_code") else "Unknown",
                     ex.retcode if hasattr(ex, "retcode") else "Unknown",
                 )
             )
-            api_ex.status_code = ex.status_code if hasattr(ex, "status_code") else None
-            api_ex.retcode = ex.retcode if hasattr(ex, "retcode") else None
-            raise api_ex
         else:
             return res
 
@@ -1567,8 +1546,6 @@ class GoCQHttp(BaseClient):
                     await self.update_friend_list()
                     await self.update_group_list()
                 except CoolQAPIFailureException as ex:
-                    if (ex.status_code) == 200 and (ex.retcode) == 104 and self.update_repeat_counter < 3:
-                        self.send_cookie_expired_alarm()
                     if self.update_repeat_counter < 3:
                         self.deliver_alert_to_master(("Errors occurred when updating contacts: ") + (ex.message))
                         self.update_repeat_counter += 1
@@ -1592,7 +1569,6 @@ class GoCQHttp(BaseClient):
         The message will be sent as a system message for `author`.
         """
 
-        context["message_type"] = "group"
         self.logger.debug(repr(context))
         chat = await self.chat_manager.build_efb_chat_as_group(context)
         try:
@@ -1668,18 +1644,6 @@ class GoCQHttp(BaseClient):
 
     async def recall_message(self, message_id):
         await self.coolq_api_query("delete_msg", message_id=message_id)
-
-    def send_cookie_expired_alarm(self):
-        self.deliver_alert_to_master(
-            (
-                "Your cookie of CoolQ Client seems to be expired. "
-                "Although it will not affect the normal functioning of sending/receiving "
-                "messages, however, you may encounter issues like failing to retrieve "
-                "friend list. Please consult "
-                "https://github.com/milkice233/efb-qq-slave/wiki/Workaround-for-expired"
-                "-cookies-of-CoolQ for solutions."
-            )
-        )
 
     def process_friend_request(self, result, flag):
         res = result == "accept"
@@ -1782,7 +1746,6 @@ class GoCQHttp(BaseClient):
         if res is None:
             return
         data = {"file": res, "filename": context["file"]["name"]}
-        context["message_type"] = "group"
         efb_msg = await self.msg_decorator.qq_file_after_wrapper(data)
         efb_msg.uid = str(context["user_id"]) + "_" + str(uuid.uuid4()) + "_" + str(1)
         efb_msg.text = "Sent a file\n{}".format(context["file"]["name"])
@@ -1843,12 +1806,8 @@ class GoCQHttp(BaseClient):
             return asyncio.run(self.chat_manager.build_efb_chat_as_private(context))
         elif chat_type[0] == "group":
             group_id = int(chat_type[1])
-            context = {"message_type": "group", "group_id": group_id}
+            context = {"group_id": group_id}
             return asyncio.run(self.chat_manager.build_efb_chat_as_group(context, update_member=True))
-        elif chat_type[0] == "discuss":
-            discuss_id = int(chat_type[1])
-            context = {"message_type": "discuss", "discuss_id": discuss_id}
-            return asyncio.run(self.chat_manager.build_efb_chat_as_group(context))
         raise EFBChatNotFound()
 
     async def check_self_update(self, run_once: bool = False):
