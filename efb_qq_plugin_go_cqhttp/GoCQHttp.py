@@ -714,6 +714,7 @@ class GoCQHttp(BaseClient):
                     context["user_id"] = context["target_id"]
                     context["_is_self_sent"] = True
                 user = await self.get_user_info(context["user_id"])
+                context["alias"] = user["remark"]
                 if is_self_sent:
                     text = "You uploaded a file to {remark}({nickname})\n"
                 else:

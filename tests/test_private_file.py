@@ -11,9 +11,11 @@ from efb_qq_plugin_go_cqhttp.GoCQHttp import GoCQHttp
 
 ME = 10000
 FRIEND = 10001
+FRIEND_WITHOUT_REMARK = 10002
 USERS = {
     ME: {"user_id": ME, "nickname": "alice", "remark": ""},
     FRIEND: {"user_id": FRIEND, "nickname": "bob", "remark": "Bobby"},
+    FRIEND_WITHOUT_REMARK: {"user_id": FRIEND_WITHOUT_REMARK, "nickname": "carol", "remark": ""},
 }
 URL = "https://example.com/f"
 TOO_LARGE = 51 * 1024 * 1024
@@ -65,7 +67,11 @@ class PrivateFileTest(unittest.IsolatedAsyncioTestCase):
         return sent
 
     def check(self, sent, chat, author, notice):
-        self.assertEqual([(m.chat.uid, m.author.uid) for m in sent], [(f"private_{chat}", author)] * 2)
+        # The same alias as for texts: with another one, the master channel renames the chat for every file.
+        alias = USERS[chat]["remark"] or USERS[chat]["nickname"]
+        self.assertEqual(
+            [(m.chat.uid, m.chat.alias, m.author.uid) for m in sent], [(f"private_{chat}", alias, author)] * 2
+        )
         self.assertIn(f"\n\n{notice}\nFilename: a.txt\nFile size: ", sent[0].text)
 
     def check_file(self, message):
@@ -97,6 +103,10 @@ class PrivateFileTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_link_to_a_file_of_a_friend(self):
         await self.check_link(FRIEND, FRIEND, str(FRIEND), "Bobby(bob) uploaded a file to you")
+
+    async def test_own_file_to_a_friend_without_a_remark(self):
+        sent = await self.deliver(ME, target_id=FRIEND_WITHOUT_REMARK)
+        self.check(sent, FRIEND_WITHOUT_REMARK, "__self__", "You uploaded a file to carol(carol)")
 
     async def test_own_file_from_a_client_that_does_not_name_the_recipient(self):
         self.check(await self.deliver(ME), ME, str(ME), "alice(alice) uploaded a file to you")
