@@ -5,7 +5,7 @@ import unittest
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx
-from ehforwarderbot import coordinator
+from ehforwarderbot import MsgType, coordinator
 from ehforwarderbot.__main__ import exit_event
 from ehforwarderbot.channel import SlaveChannel
 from hypercorn.asyncio import serve
@@ -167,6 +167,22 @@ class AnswerAfterDeliveryTest(unittest.IsolatedAsyncioTestCase):
                 self.delivered.clear()
                 self.assertEqual(await self.post(message=elements), 204)
                 self.assertEqual([message.text for message in self.delivered], delivered)
+
+    async def test_a_picture_qq_refuses_is_tried_by_its_md5_and_then_delivered_as_a_text_with_the_md5(self):
+        self.release.set()
+        md5 = "0123456789abcdef0123456789abcdef"
+        url = "https://gchat.qpic.cn/download?appid=1407&fileid=2854561972"
+        picture = {"type": "image", "data": {"file": f"{md5}.image", "url": url}}
+        refused = AsyncMock(side_effect=httpx.HTTPError("refused"))
+        with patch("efb_qq_plugin_go_cqhttp.Utils.async_get_file_with_limit", refused):
+            self.assertEqual(await self.post(message=[picture]), 204)
+        by_md5 = f"https://gchat.qpic.cn/gchatpic_new/0/0-0-{md5.upper()}/0?term=2"
+        self.assertEqual([call.args[0] for call in refused.await_args_list], [url, by_md5])
+        (message,) = self.delivered
+        # The image fallback middleware goes by this text and takes the MD5 from the file name.
+        self.assertEqual(message.type, MsgType.Text)
+        self.assertIn("[Image download failed", message.text)
+        self.assertEqual(message.filename, f"{md5}.image")
 
     async def test_a_name_qq_does_not_tell_is_taken_from_the_group_or_the_event(self):
         self.release.set()

@@ -17,17 +17,16 @@ from ehforwarderbot import Chat, Message, MsgType, coordinator
 from ehforwarderbot.message import Substitutions
 from PIL import Image
 
-from .image_cache import md5_of_file
 from .Utils import (
     CUSTOM_EMOJI_VENDOR_KEY,
     QQ_SHOP_STICKER_VENDOR_KEY,
     QQ_STICKER_VENDOR_KEY,
-    cached_image,
     cq_get_image,
     download_error,
     download_voice,
     download_file_with_limit,
     DownloadTooLargeError,
+    md5_of_file,
     qq_emoji_list,
     qq_face_names,
     retry_image_by_md5,
@@ -208,11 +207,8 @@ class QQMsgProcessor:
             efb_msg.text = "Send a flash picture."
 
         limit = getattr(self.inst, "file_size_limit_bytes", None)
-        # A local cache hit is already the exact image (its content MD5 is checked), so try it first.
-        efb_file = await cached_image(data["url"], data.get("file"), max_bytes=limit or None)
         try:
-            if efb_file is None:
-                efb_file = await cq_get_image(data["url"], max_bytes=limit or None)
+            efb_file = await cq_get_image(data["url"], max_bytes=limit or None)
             if efb_file is None:
                 efb_file = await retry_image_by_md5(data["url"], data.get("file"), max_bytes=limit or None)
         except DownloadTooLargeError:
