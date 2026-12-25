@@ -166,7 +166,7 @@ class MessagePartsTest(unittest.IsolatedAsyncioTestCase):
             node("carol", [empty_forward]),
             node("dave", [text("see "), unread_forward]),
             node("outer", [node("eve", [], time=MIDNIGHT)]),
-            node("frank", [{"type": "dice", "data": {"value": "1"}}]),
+            node("frank", [{"type": "dice", "data": {"value": 1}}]),
             node("grace", [PICTURE]),
         ]
         parts = await self.deliver([FORWARD], record)
@@ -179,12 +179,24 @@ class MessagePartsTest(unittest.IsolatedAsyncioTestCase):
                     f"dave：\nsee [嵌套转发无法读取]\n{LINE}\neve [2025-12-24 00:00:00]：\n[消息无法读取]\n{LINE}\n"
                     "frank：\n"
                 ),
-                "Unsupported message type: dice",
+                "[骰子] 1",
                 f"\n{LINE}\ngrace：\n",
                 MsgType.Image,
                 f"\n{LINE}\n合并转发消息结束",
             ],
         )
+
+    async def test_dice_and_rock_paper_scissors_show_their_result(self):
+        for kind, value, result in (
+            ("dice", "4", "[骰子] 4"),
+            ("rps", "0", "[猜拳] 石头"),
+            ("rps", "1", "[猜拳] 剪刀"),
+            ("rps", "2", "[猜拳] 布"),
+            ("rps", "7", "[猜拳] 7"),  # not a value QQ is known to use, but the message still has to arrive
+        ):
+            with self.subTest(kind=kind, value=value):
+                (message,) = await self.deliver([{"type": kind, "data": {"value": value}}])
+                self.assertEqual((message.type, message.text), (MsgType.Text, result))
 
     async def test_inner_messages_show_when_they_were_sent(self):
         inner = node("eve", [text("deep"), FACE], time=MIDNIGHT + 3)
