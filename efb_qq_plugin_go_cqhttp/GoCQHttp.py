@@ -465,7 +465,8 @@ class GoCQHttp(BaseClient):
                     return
 
                 coolq_msg_id = context["message_id"]
-                if self.auto_mark_as_read:
+                # The client marks group messages as read itself, when they arrive.
+                if self.auto_mark_as_read and context["message_type"] == "private":
                     asyncio.create_task(self._mark_msg_as_read(coolq_msg_id))
 
                 # Check if this is a self-sent message

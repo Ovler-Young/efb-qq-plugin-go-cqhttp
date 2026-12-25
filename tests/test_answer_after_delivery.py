@@ -180,6 +180,16 @@ class AnswerAfterDeliveryTest(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual([(m.text, m.author.display_name) for m in self.delivered], [("hello", "bob")])
                 self.assertEqual(self.client.stranger_dict, {})
 
+    async def test_only_private_messages_are_marked_as_read_and_only_if_that_is_set(self):
+        self.release.set()
+        for enabled, kind, marked in ((True, "group", []), (True, "private", [7]), (False, "private", [])):
+            api = AsyncMock(side_effect=self.query)
+            self.client.auto_mark_as_read = enabled
+            with self.subTest(enabled=enabled, kind=kind), patch.object(self.client, "coolq_api_query", api):
+                self.assertEqual(await self.post(message_type=kind), 204)
+                calls = [call.kwargs["message_id"] for call in api.call_args_list if call.args == ("mark_msg_as_read",)]
+                self.assertEqual(calls, marked)
+
     async def test_an_album_read_that_hangs_does_not_delay_other_messages(self):
         self.release.set()
         self.api["get_group_list"].append({"group_id": 2, "group_name": "other"})
