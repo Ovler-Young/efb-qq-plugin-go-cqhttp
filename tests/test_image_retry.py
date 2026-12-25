@@ -1,10 +1,7 @@
 import hashlib
 import io
-import tempfile
 import unittest
-from pathlib import Path
-from types import SimpleNamespace
-from unittest.mock import AsyncMock, patch
+from unittest.mock import patch
 
 import httpx
 from ehforwarderbot import MsgType
@@ -12,7 +9,6 @@ from PIL import Image
 
 from efb_qq_plugin_go_cqhttp import Utils
 from efb_qq_plugin_go_cqhttp.GoCQHttp import GoCQHttp
-from efb_qq_plugin_go_cqhttp.image_cache import ImageCacheIndex
 from efb_qq_plugin_go_cqhttp.MsgDecorator import QQMsgProcessor
 
 
@@ -108,46 +104,6 @@ class RetryByMd5Test(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(await Utils.retry_image_by_md5(url, "12345"))
         self.assertIsNone(await Utils.retry_image_by_md5(LEGACY_URL, "data/cache/" + "b" * 32 + ".cache"))
         self.assertEqual(self.requested, [])
-
-
-class CacheHitTest(unittest.IsolatedAsyncioTestCase):
-    def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.root = Path(self.tmp.name) / "cache"
-        self.root.mkdir()
-        (self.root / "arbitrary.cache").write_bytes(PNG)
-        self.index = ImageCacheIndex(
-            Path(self.tmp.name) / "index.sqlite3",
-            roots=(str(self.root),),
-            seed_tsv=None,
-            seed_manifest=None,
-            refresh_seconds=999,
-        )
-        self.index.scan()
-        Utils.set_image_cache(self.index)
-        self.addCleanup(Utils._reset_image_cache)
-        self.addCleanup(self.tmp.cleanup)
-
-    async def test_wrapper_checks_the_cache_before_the_original_url(self):
-        processor = QQMsgProcessor(SimpleNamespace(file_size_limit_bytes=1024 * 1024))
-        with patch("efb_qq_plugin_go_cqhttp.MsgDecorator.cq_get_image", side_effect=AssertionError("network used")):
-            (message,) = await processor.qq_image_wrapper({"url": LEGACY_URL, "file": MD5.lower() + ".image"})
-
-        self.assertEqual(message.type, MsgType.Image)
-        self.assertEqual(message.file.read(), PNG)
-        message.file.close()
-
-    async def test_wrapper_downloads_when_the_cache_has_no_such_image(self):
-        other = hashlib.md5(b"not cached").hexdigest()
-        processor = QQMsgProcessor(SimpleNamespace(file_size_limit_bytes=1024 * 1024))
-        with (
-            patch("efb_qq_plugin_go_cqhttp.MsgDecorator.cq_get_image", new=AsyncMock(return_value=None)) as download,
-            patch("efb_qq_plugin_go_cqhttp.MsgDecorator.retry_image_by_md5", new=AsyncMock(return_value=None)),
-        ):
-            (message,) = await processor.qq_image_wrapper({"url": LEGACY_URL, "file": other + ".image"})
-
-        download.assert_awaited_once()
-        self.assertEqual(message.type, MsgType.Text)
 
 
 if __name__ == "__main__":

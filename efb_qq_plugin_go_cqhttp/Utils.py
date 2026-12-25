@@ -903,20 +903,6 @@ async def async_get_file_with_limit(
     return temp_file
 
 
-# Optional local content-MD5 index (efb_qq_plugin_go_cqhttp.image_cache).
-_image_cache: Optional[Any] = None
-
-
-def set_image_cache(index: Optional[Any]) -> None:
-    """Install the local image cache index that is checked before an image is downloaded."""
-    global _image_cache
-    _image_cache = index
-
-
-def _reset_image_cache() -> None:
-    set_image_cache(None)
-
-
 _IMAGE_FILE_MD5 = re.compile(r"([0-9A-Fa-f]{32})\.image", re.IGNORECASE)
 _GCHATPIC_MD5 = re.compile(r"/gchatpic_new/[^/]+/[^/]*-([0-9A-Fa-f]{32})/")
 
@@ -927,22 +913,6 @@ def image_md5(url: str, file_name: Optional[str] = None) -> Optional[str]:
     return match.group(1).upper() if match else None
 
 
-async def cached_image(url: str, file_name: Optional[str] = None, max_bytes: Optional[int] = None) -> Optional[IO]:
-    """Return a local file whose content MD5 matches the image's MD5, if the cache index has one."""
-    index = _image_cache
-    md5 = image_md5(url, file_name)
-    if not index or not md5:
-        return None
-    try:
-        file_obj = await asyncio.to_thread(index.read, md5, max_bytes)
-    except Exception as e:
-        logger.warning("Local image cache lookup failed for %s: %s", md5, e)
-        return None
-    if file_obj is not None:
-        logger.info("Recovered image from local cache: %s", md5)
-    return file_obj
-
-
 def _file_md5(file_obj: IO) -> str:
     digest = hashlib.md5()
     file_obj.seek(0)
@@ -950,6 +920,11 @@ def _file_md5(file_obj: IO) -> str:
         digest.update(chunk)
     file_obj.seek(0)
     return digest.hexdigest().upper()
+
+
+def md5_of_file(path: str) -> str:
+    with open(path, "rb") as file_obj:
+        return _file_md5(file_obj).lower()
 
 
 async def retry_image_by_md5(
