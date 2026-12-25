@@ -907,6 +907,16 @@ class QQMsgProcessor:
                 album = {"title": meta_activity["desc"], "jumpUrl": meta_activity["jumpUrl"]["pcJumpUrl"]}
                 return await self._group_album_messages(album)
 
+            # 邀请进群 (its buttons open the same link as the card)
+            elif dict_data["app"] == "com.tencent.gamecenter.qqsy":
+                meta_share = dict_data["meta"]["shareData"]
+                return await self._preview_card_messages(
+                    meta_share.get("appname") or "分享",
+                    meta_share["title"],
+                    meta_share.get("preview", ""),
+                    meta_share.get("jumpURL", ""),
+                )
+
             elif dict_data["app"] == "com.tencent.eventshare.lua":
                 meta_eventshare = dict_data["meta"]["eventshare"]
                 efb_msg.text = "【{tag}】\n\n{title}\n\n{jumpURL}".format(
