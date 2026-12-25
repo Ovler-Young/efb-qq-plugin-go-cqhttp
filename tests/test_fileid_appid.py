@@ -18,7 +18,6 @@ class FileidAppidTest(unittest.IsolatedAsyncioTestCase):
         self.requested = []
         self.calls = 0
         for patcher in (
-            patch.object(Utils, "_fresh_rkey", None),
             patch.object(Utils, "_rkey_fetcher", None),
             patch.dict(Utils._rkey_cache, clear=True),
         ):
@@ -27,8 +26,11 @@ class FileidAppidTest(unittest.IsolatedAsyncioTestCase):
         client_class = httpx.AsyncClient
 
         def serve(request):
-            self.requested.append(str(request.url))
-            return httpx.Response(200, content=b"image") if "rkey=GOOD" in str(request.url) else httpx.Response(400)
+            url = str(request.url)
+            self.requested.append(url)
+            # QQ refuses a wrong label whatever the key.
+            good = "rkey=GOOD" in url and f"appid=1406&fileid={fileid(1407)}" not in url
+            return httpx.Response(200, content=b"image") if good else httpx.Response(400)
 
         patcher = patch.object(
             Utils.httpx, "AsyncClient", lambda **kw: client_class(transport=httpx.MockTransport(serve), **kw)
@@ -64,8 +66,8 @@ class FileidAppidTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.read(), b"image")
         self.assertEqual(self.calls, 1)
         self.assertEqual(
-            self.requested[-1],
-            f"https://multimedia.nt.qq.com.cn/download?appid=1407&fileid={fid}&rkey=GOOD20",
+            self.requested,
+            [self.url(1406, fid), f"https://multimedia.nt.qq.com.cn/download?appid=1407&fileid={fid}&rkey=GOOD20"],
         )
 
     async def test_1406_fileid_is_retried_with_a_type_10_key(self):
@@ -86,19 +88,24 @@ class FileidAppidTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.calls, 1)
         self.assertEqual(sum("rkey=BAD20" in r for r in self.requested), 1)
 
-    async def test_without_a_working_get_rkey_the_failure_is_unchanged(self):
-        url = self.url(1406, fileid(1407))
-        self.assertIsNone(await Utils.cq_get_image(url, max_bytes=10))
-        baseline = list(self.requested)
+    async def test_a_wrong_label_is_corrected_when_get_rkey_has_no_other_key(self):
+        url = self.url(1406, fileid(1407)).replace("OLD", "GOOD")
+
+        async def same_key():
+            return [{"type": 20, "rkey": "GOOD"}]
 
         async def broken():
             raise RuntimeError("unknown action")
 
-        for fetcher in (None, broken):
-            self.requested.clear()
-            Utils.set_rkey_fetcher(fetcher)
-            self.assertIsNone(await Utils.cq_get_image(url, max_bytes=10))
-            self.assertEqual(self.requested, baseline)
+        for fetcher in (broken, same_key):
+            with self.subTest(fetcher=fetcher.__name__):
+                self.requested.clear()
+                Utils.set_rkey_fetcher(fetcher)
+
+                result = await Utils.async_get_file_with_limit(url, max_bytes=10)
+
+                self.assertEqual(result.read(), b"image")
+                self.assertEqual(self.requested, [url, url.replace("appid=1406", "appid=1407")])
 
 
 if __name__ == "__main__":

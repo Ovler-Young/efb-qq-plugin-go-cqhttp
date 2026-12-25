@@ -649,12 +649,7 @@ async def async_get_file(url: str) -> IO:
     return temp_file
 
 
-# The rkey of the newest appid=1407 URL that downloaded fine, with the time it did.
-# A URL whose own rkey has expired (400) is retried once, with a single GET, using it.
-_FRESH_RKEY_MAX_AGE = 50 * 60
-_FRESH_RKEY_WAIT = 15.0
 _RKEY_PARAM = re.compile(r"(?<=[?&])rkey=([^&]*)")
-_fresh_rkey: Optional[tuple[str, float]] = None
 _RKEY_IN_TEXT = re.compile(r"([?&])rkey=[^&\s'\"]*(&?)")
 
 
@@ -669,47 +664,6 @@ _IMAGE_CQ_CODE = re.compile(r"\[CQ:image(?:,[^\]]*)?\]")
 def image_cq_codes_to_placeholder(text: str) -> str:
     """Replace image CQ codes in quoted text, which carry the image URL and its rkey."""
     return _IMAGE_CQ_CODE.sub("[Image]", text)
-
-
-def _rkey_of_1407_url(url: str) -> Optional[str]:
-    if urllib.parse.parse_qs(urllib.parse.urlparse(url).query).get("appid") != ["1407"]:
-        return None
-    match = _RKEY_PARAM.search(url)
-    return match.group(1) if match else None
-
-
-def _remember_rkey(url: str) -> None:
-    global _fresh_rkey
-    rkey = _rkey_of_1407_url(url)
-    if rkey and (_fresh_rkey is None or _fresh_rkey[0] != rkey):
-        _fresh_rkey = (rkey, time.monotonic())
-
-
-def _remembered_rkey_for(url: str) -> Optional[str]:
-    """Return a remembered rkey that differs from the URL's own and is young enough to still work."""
-    own = _rkey_of_1407_url(url)
-    if own is None:
-        return None
-    if _fresh_rkey and time.monotonic() - _fresh_rkey[1] < _FRESH_RKEY_MAX_AGE:
-        return _fresh_rkey[0] if _fresh_rkey[0] != own else None
-    return None
-
-
-async def _fresh_rkey_for(url: str) -> Optional[str]:
-    """Wait a bounded time for a good 1407 download to provide a remembered rkey.
-
-    Used when the QQ client has no /get_rkey endpoint.
-    """
-    if _rkey_of_1407_url(url) is None:
-        return None
-    deadline = time.monotonic() + _FRESH_RKEY_WAIT
-    while True:
-        remembered = _remembered_rkey_for(url)
-        if remembered:
-            return remembered
-        if time.monotonic() >= deadline:
-            return None
-        await asyncio.sleep(0.5)
 
 
 # Fresh rkeys from the QQ client's /get_rkey, by rkey type (20 for group images, 10 for private ones).
@@ -843,10 +797,9 @@ async def async_get_file_with_limit(
 
     Retry strategy:
     HTTPS /download links with a supplied IP try that CDN node first, then the hostname.
-    Other links try the normalized URL first, then the original. A 400 can trigger an
-    alternative appid attempt (1406 <-> 1407). A first-attempt 400 on a URL with an rkey is also tried once
-    with a fresh rkey (from /get_rkey, else from a recent good 1407 download); that retry (`_single`) is one
-    GET and does not retry on failure.
+    Other links try the normalized URL first, then the original. A first-attempt 400 on a URL with an rkey
+    is also tried once with a fresh rkey from /get_rkey and the appid of its fileid; that retry (`_single`)
+    is one GET and does not retry on failure.
     """
     use_cdn_ip = bool(re.match(r"https://(?:\d+\.){3}\d+(?::\d+)?/download(?:\?|$)", url))
     retry_url = url
@@ -889,7 +842,6 @@ async def async_get_file_with_limit(
                 if temp_file.seek(0, 2) <= 0:
                     raise EOFError("File downloaded is Empty")
                 temp_file.seek(0)
-        _remember_rkey(url)
         temp_file.downloaded_url = url
     except httpx.HTTPStatusError as e:
         download_error.set(f"HTTP {e.response.status_code}")
@@ -897,30 +849,19 @@ async def async_get_file_with_limit(
             # A missing file stays missing; with no other URL to try, retrying only repeats the 404.
             temp_file.close()
             raise
-        if e.response.status_code == 400:
-            fresh_rkey = None
-            own_rkey = _RKEY_PARAM.search(url)
+        own_rkey = _RKEY_PARAM.search(url)
+        if e.response.status_code == 400 and errcount == 0 and own_rkey:
             # The fileid's own appid decides the key type and the retry URL; the URL's label may be wrong.
             fileid_appid = _fileid_appid(url)
-            relabel = fileid_appid is not None and fileid_appid != _appid_of(url)
-            if errcount == 0 and own_rkey:
-                fresh_rkey = await get_fresh_rkey(fileid_appid or _appid_of(url))
-                if not fresh_rkey and not relabel:
-                    # Without /get_rkey, wait for a good 1407 download; with it, never block.
-                    if _rkey_fetcher is None:
-                        fresh_rkey = await _fresh_rkey_for(url)
-                    else:
-                        fresh_rkey = _remembered_rkey_for(url)
-                if fresh_rkey == own_rkey.group(1):
-                    # The URL already carries the current key, so the 400 has another cause.
-                    fresh_rkey = None
-            if fresh_rkey:
-                logger.warning(f"Retrying {without_rkey(url)} with a fresh rkey.")
+            fresh_rkey = await get_fresh_rkey(fileid_appid or _appid_of(url)) or own_rkey.group(1)
+            fresh_url = _RKEY_PARAM.sub(f"rkey={fresh_rkey}", url)
+            if fileid_appid:
+                fresh_url = re.sub(r"(?<=[?&])appid=\d*", f"appid={fileid_appid}", fresh_url)
+            # With the current key and the right label already in the URL, the 400 has another cause.
+            if fresh_url != url:
+                logger.warning(f"Retrying {without_rkey(url)} with a fresh rkey or the fileid's appid.")
                 try:
                     temp_file.close()
-                    fresh_url = _RKEY_PARAM.sub(f"rkey={fresh_rkey}", url)
-                    if relabel:
-                        fresh_url = re.sub(r"(?<=[?&])appid=\d*", f"appid={fileid_appid}", fresh_url)
                     return await async_get_file_with_limit(
                         fresh_url,
                         max_bytes=max_bytes,
@@ -931,39 +872,9 @@ async def async_get_file_with_limit(
                 except DownloadTooLargeError:
                     raise
                 except Exception as retry_error:
-                    logger.error(f"Failed to download image with fresh rkey: {without_rkey(retry_error)}")
-            logger.warning(f"Appid mismatch for {without_rkey(url)}, attempting retry with alternative appid.")
-            # Extract appid from the URL
-            parsed_url = urllib.parse.urlparse(url)
-            query_params = urllib.parse.parse_qs(parsed_url.query)
-
-            original_appid = query_params.get("appid", [None])[0]
-
-            # Determine the alternative appid
-            alternative_appid = None
-            if original_appid == "1407":
-                alternative_appid = "1406"
-            elif original_appid == "1406":
-                alternative_appid = "1407"
-
-            if alternative_appid:
-                current_query_params = query_params.copy()
-                current_query_params["appid"] = [alternative_appid]
-
-                # Reconstruct the URL with the alternative appid
-                new_query_string = urllib.parse.urlencode(current_query_params, doseq=True)
-                new_image_link = parsed_url._replace(query=new_query_string).geturl()
-
-                try:
-                    temp_file = await async_get_file_with_limit(
-                        new_image_link,
-                        max_bytes=max_bytes,
-                        errcount=errcount + 1,
-                        _normalize=False,
+                    logger.error(
+                        f"Failed to download image with a fresh rkey or the fileid's appid: {without_rkey(retry_error)}"
                     )
-                    return temp_file
-                except Exception as e:
-                    logger.error(f"Failed to download image with alternative appid: {without_rkey(e)}")
         if e.response.status_code == 302 and "/club/item/parcel/item/" in url:
             # QQ has only the still picture of this shop sticker.
             retry_url = url.replace("/raw300.gif", "/300x300.png")
