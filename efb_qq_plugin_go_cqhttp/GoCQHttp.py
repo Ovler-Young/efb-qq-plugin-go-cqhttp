@@ -1,5 +1,6 @@
 import asyncio
 import copy
+import json
 import logging
 import tempfile
 import threading
@@ -151,6 +152,7 @@ class GoCQHttp(BaseClient):
         self.msg_decorator = QQMsgProcessor(instance=self)
         self._qq_face_map: Optional[Dict[int, Dict[str, str]]] = None
         self._message_tasks: set[asyncio.Task] = set()
+        self._file_tasks: dict[str, asyncio.Task] = {}
 
         self.loop = asyncio.get_event_loop()
         self.shutdown_event = asyncio.Event()
@@ -704,7 +706,7 @@ class GoCQHttp(BaseClient):
                 else:
                     author = await self.chat_manager.build_or_get_efb_member(chat, context)
                 msg = Message(
-                    uid="__offline_file__.%s" % int(time.time()),
+                    uid=f"{context['uid']}_0",
                     type=MsgType.Text,
                     chat=chat,
                     author=author,
@@ -731,7 +733,7 @@ class GoCQHttp(BaseClient):
                 }
                 await self.async_download_file(**param_dict)
 
-            asyncio.create_task(_handle_offline_file_upload_msg())
+            await self._handle_file_notice(context, _handle_offline_file_upload_msg)
 
         @self.coolq_bot.on_notice("group_upload")
         async def handle_group_file_upload_msg(context: Event):
@@ -753,7 +755,7 @@ class GoCQHttp(BaseClient):
                 text = "{member_card}({context[user_id]}) uploaded a file to group({group_name})\n"
                 text = text.format(member_card=group_card, context=context, group_name=group_name) + file_info_msg
                 context["message"] = text
-                await self.send_efb_group_notice(context)
+                await self.send_efb_group_notice(context, uid=f"{context['uid']}_0")
 
                 # Size check gate
                 size = context.get("file", {}).get("size")
@@ -770,7 +772,7 @@ class GoCQHttp(BaseClient):
                     except Exception:
                         # Fallback: cannot obtain URL
                         context["message"] = "[File exceeds size limit and download URL cannot be retrieved]"
-                        await self.send_efb_group_notice(context)
+                        await self.send_efb_group_notice(context, uid=f"{context['uid']}_1")
                         return
 
                     await self._send_placeholder_file_message(
@@ -790,7 +792,7 @@ class GoCQHttp(BaseClient):
                 }
                 await self.async_download_group_file(**param_dict)
 
-            asyncio.create_task(_handle_group_file_upload_msg())
+            await self._handle_file_notice(context, _handle_group_file_upload_msg)
 
         @self.coolq_bot.on_notice("friend_add")
         async def handle_friend_add_msg(context: Event):
@@ -998,6 +1000,34 @@ class GoCQHttp(BaseClient):
 
         if exit_event.is_set():
             await asyncio.Event().wait()
+
+    async def _handle_file_notice(self, context, handle):
+        """
+        Handle the notice of a file with `handle`, and return only when that is done:
+        the QQ client posts a notice again until it is answered.
+
+        The uid of the messages comes from the notice, so that the master recognizes
+        them if they were delivered before. The client stops waiting for the answer
+        after some time, so a notice that comes again does not start a second download.
+        """
+        notice = json.dumps(context, sort_keys=True)
+        uid = context["uid"] = f"{context['user_id']}_{uuid.uuid5(uuid.NAMESPACE_OID, notice)}"
+
+        async def _handle_logged():
+            try:
+                await handle()
+            except Exception:
+                self.logger.exception("Failed to handle file notice %s", uid)
+                del self._file_tasks[uid]
+            else:
+                # Remembered for a while, as the client may be about to post the notice again.
+                asyncio.get_running_loop().call_later(3600, self._file_tasks.pop, uid)
+
+        if uid not in self._file_tasks:
+            self._file_tasks[uid] = asyncio.create_task(_handle_logged())
+        # A client that disconnects ends this request, but not the task.
+        await asyncio.shield(self._file_tasks[uid])
+        await self._hold_request_on_exit()
 
     def relogin(self):
         raise NotImplementedError
@@ -1541,7 +1571,7 @@ class GoCQHttp(BaseClient):
             return None  # I don't think you have such a friend
         return self.friend_dict[uid]["remark"]
 
-    async def send_efb_group_notice(self, context):
+    async def send_efb_group_notice(self, context, uid=None):
         """
         Send a message to the group specified in `context`.
         The message will be sent as a system message for `author`.
@@ -1555,7 +1585,7 @@ class GoCQHttp(BaseClient):
             author = chat.add_system_member()
         event_description = context.get("event_description", "")
         msg = Message(
-            uid="__group_notice__.%s" % int(time.time()),
+            uid=uid or "__group_notice__.%s" % int(time.time()),
             type=MsgType.Text,
             chat=chat,
             author=author,
@@ -1693,7 +1723,7 @@ class GoCQHttp(BaseClient):
             efb_msg.author = efb_msg.chat.self
         else:
             efb_msg.author = await self.chat_manager.build_or_get_efb_member(efb_msg.chat, context)
-        efb_msg.uid = str(context.get("user_id", "")) + "_" + str(uuid.uuid4()) + "_1"
+        efb_msg.uid = f"{context['uid']}_1"
         efb_msg.deliver_to = coordinator.master
         set_source_time(efb_msg, context)
         await async_send_messages_to_master(efb_msg)
@@ -1725,7 +1755,7 @@ class GoCQHttp(BaseClient):
             return
         data = {"file": res, "filename": context["file"]["name"]}
         efb_msg = await self.msg_decorator.qq_file_after_wrapper(data)
-        efb_msg.uid = str(context["user_id"]) + "_" + str(uuid.uuid4()) + "_" + str(1)
+        efb_msg.uid = f"{context['uid']}_1"
         efb_msg.text = "Sent a file\n{}".format(context["file"]["name"])
         if context["uid_prefix"] == "offline_file":
             efb_msg.chat = await self.chat_manager.build_efb_chat_as_private(context)
