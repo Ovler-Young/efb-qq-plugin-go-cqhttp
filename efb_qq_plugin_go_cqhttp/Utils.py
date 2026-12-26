@@ -1137,6 +1137,7 @@ async def async_get_file_with_limit(
     max_bytes: Optional[int] = None,
     errcount: int = 0,
     *,
+    headers: Optional[dict] = None,
     _normalize: bool = True,
     _single: bool = False,
 ) -> IO:
@@ -1150,6 +1151,8 @@ async def async_get_file_with_limit(
     alternative appid attempt (1406 <-> 1407). A first-attempt 400 on a URL with an rkey is also tried once
     with a fresh rkey (from /get_rkey, else from a recent good 1407 download); that retry (`_single`) is one
     GET and does not retry on failure.
+
+    `headers` go with the first GET only. No retry and no redirect takes a login in them to another address.
     """
     use_cdn_ip = bool(re.match(r"https://(?:\d+\.){3}\d+(?::\d+)?/download(?:\?|$)", url))
     retry_url = url
@@ -1167,7 +1170,7 @@ async def async_get_file_with_limit(
         raise httpx.HTTPError("Max retries exceeded")
     try:
         timeout = httpx.Timeout(30.0, connect=10.0)
-        headers = {"Host": _QQ_MEDIA_HOST} if use_cdn_ip else None
+        headers = {"Host": _QQ_MEDIA_HOST} if use_cdn_ip else headers
         extensions = {"sni_hostname": _QQ_MEDIA_HOST} if use_cdn_ip else None
         async with httpx.AsyncClient(timeout=timeout) as client:
             async with client.stream("GET", url, headers=headers, extensions=extensions) as resp:
