@@ -1,9 +1,12 @@
+import time
 import unittest
 from unittest.mock import patch
 
 import httpx
 
 from efb_qq_plugin_go_cqhttp import Utils
+from efb_qq_plugin_go_cqhttp.GoCQHttp import GoCQHttp
+from efb_qq_plugin_go_cqhttp.MsgDecorator import QQMsgProcessor
 
 
 class NormalizeQQDownloadURLTest(unittest.TestCase):
@@ -88,6 +91,47 @@ class NormalizeQQDownloadURLTest(unittest.TestCase):
 
     def run_async(self, coroutine):
         return __import__("asyncio").run(coroutine)
+
+
+class BrowserHeadersTest(unittest.IsolatedAsyncioTestCase):
+    async def test_every_download_and_every_retry_has_the_headers_of_a_browser(self):
+        requests = []
+
+        def answer(_, request):
+            requests.append(request)
+            status = 400 if "rkey=" in str(request.url) else 503 if request.url.host == "192.0.2.1" else 200
+            return httpx.Response(status, content=b"file")
+
+        async def answer_async(_, request):
+            return answer(_, request)
+
+        for transport, name, handler in (
+            (httpx.HTTPTransport, "handle_request", answer),
+            (httpx.AsyncHTTPTransport, "handle_async_request", answer_async),
+        ):
+            patcher = patch.object(transport, name, handler)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+        node = "https://192.0.2.1/download?appid=1407"
+        with patch.dict(Utils._rkey_cache, {20: ("NEW", time.monotonic())}):
+            self.assertIsNone(await Utils.cq_get_image(f"{node}&fileid=1&rkey=OLD", max_bytes=10))
+        (await Utils.download_file_with_limit(node, max_bytes=10)).close()
+        self.assertIsNone(await Utils.retry_image_by_md5("", "0" * 32 + ".image"))
+        album = [{"type": "image", "url": "https://m.qpic.cn/1", "id": "1"}]
+        await QQMsgProcessor(GoCQHttp.__new__(GoCQHttp))._download_media(album, {}, set())
+        (await Utils.download_voice("https://grouptalk.c2c.qq.com/1")).close()
+        Utils.download_user_avatar("1").close()
+        Utils.download_group_avatar("1").close()
+
+        self.assertIn("rkey=NEW", str(requests[1].url))
+        hosts = ["192.0.2.1", "multimedia.nt.qq.com.cn", "gchat.qpic.cn", "m.qpic.cn", "grouptalk.c2c.qq.com"]
+        hosts += ["q1.qlogo.cn", "p.qlogo.cn"]
+        self.assertEqual(list(dict.fromkeys(request.url.host for request in requests)), hosts)
+        for request in requests:
+            with self.subTest(str(request.url)):
+                sent = {name: request.headers.get(name) for name in Utils.BROWSER_HEADERS}
+                self.assertEqual(sent, Utils.BROWSER_HEADERS)
 
 
 if __name__ == "__main__":

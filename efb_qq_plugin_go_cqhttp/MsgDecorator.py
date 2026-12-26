@@ -647,7 +647,7 @@ class QQMsgProcessor:
                 return items
             await asyncio.sleep(ALBUM_LIST_PAUSE)
 
-    async def _download_media(self, items, pictures, reasons, headers=None):
+    async def _download_media(self, items, pictures, reasons, headers=BROWSER_HEADERS):
         """Download pictures and videos, four at once. Each goes into `pictures` under its number as soon as it is
         there, so that it is not lost when the time is up. Why one failed goes into `reasons`. `headers` are those for
         QQ's servers; the QQ Zone mirror's own server does not get them."""

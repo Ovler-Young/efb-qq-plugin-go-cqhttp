@@ -921,8 +921,8 @@ BROWSER_HEADERS = {
     "sec-ch-ua-platform": '"Android"',
 }
 
-# Headers for all downloads of the running task and their retries, in place of httpx's own.
-download_headers = ContextVar("download_headers", default=None)
+# Headers for all downloads of the running task and their retries. None, for our own server, leaves httpx's own.
+download_headers = ContextVar("download_headers", default=BROWSER_HEADERS)
 
 
 def normalize_qq_download_url(url: str) -> str:
@@ -1394,7 +1394,7 @@ def sync_get_file(url: str) -> IO:
 
     temp_file = tempfile.NamedTemporaryFile()
     try:
-        resp = httpx.get(url)
+        resp = httpx.get(url, headers=BROWSER_HEADERS)
         temp_file.write(resp.content)
         if temp_file.seek(0, 2) <= 0:
             raise EOFError("File downloaded is Empty")
