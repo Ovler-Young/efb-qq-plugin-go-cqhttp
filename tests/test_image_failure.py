@@ -29,15 +29,19 @@ class ImageDownloadFailureTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(message.text, "[Image download failed]")
         self.assertEqual(message.filename, MD5_FILE)
 
-    async def test_failure_with_foreign_url_keeps_md5_and_url_text(self):
+    async def test_failure_passes_its_address_on_without_showing_it(self):
         url = "https://multimedia.nt.qq.com.cn/download?fileid=abc"
         message = await self.wrap({"file": MD5_FILE, "url": url})
 
         self.assertEqual(message.filename, MD5_FILE)
-        self.assertEqual(
-            message.text,
-            f"[Image download failed locally, but receiving platform may still be able to load it]\n{url}",
-        )
+        self.assertEqual(message.text, "[Image download failed]")
+        self.assertEqual(message.vendor_specific["qq_image_url"], url)
+
+    async def test_failed_video_shows_no_address(self):
+        with patch("efb_qq_plugin_go_cqhttp.MsgDecorator.download_file_with_limit", side_effect=OSError("gone")):
+            (message,) = await self.processor.qq_video_wrapper({"file": "v", "url": "https://example.com/v"})
+
+        self.assertEqual((message.type, message.text), (MsgType.Text, "[Video download failed]"))
 
     async def test_failure_without_file_field_sets_no_filename(self):
         message = await self.wrap({"url": "https://gchat.qpic.cn/gchatpic_new/1/1-1-ABC/0"})
