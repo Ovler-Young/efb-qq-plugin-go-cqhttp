@@ -312,11 +312,12 @@ class AnswerAfterDeliveryTest(unittest.IsolatedAsyncioTestCase):
         self.release.set()
         self.downloaded.set()
         url, self.api["get_group_file_url"] = self.api["get_group_file_url"], CoolQDisconnectedException("gone")
+        without_link = {**FILE_NOTICES[0]["file"], "url": ""}
         with self.assertLogs(MODULE, "ERROR") as logs:
-            self.assertEqual(await self.post(FILE_NOTICES[0]), 204)
+            self.assertEqual(await self.post(FILE_NOTICES[0], file=without_link), 204)
         self.assertIn("CoolQDisconnectedException: gone", logs.output[0])
         self.api["get_group_file_url"] = url
-        self.assertEqual(await self.post(FILE_NOTICES[0]), 204)
+        self.assertEqual(await self.post(FILE_NOTICES[0], file=without_link), 204)
         self.assertEqual(self.delivered[-1].type, MsgType.File)
 
     async def test_the_text_for_a_file_without_a_link_has_a_uid_of_its_own(self):

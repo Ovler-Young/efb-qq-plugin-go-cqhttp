@@ -789,6 +789,8 @@ async def async_get_file_with_limit(
     errcount: int = 0,
     *,
     headers: Optional[dict] = None,
+    part: Optional[Path] = None,
+    size: Optional[int] = None,
     _normalize: bool = True,
     _single: bool = False,
 ) -> IO:
@@ -803,6 +805,10 @@ async def async_get_file_with_limit(
     is one GET and does not retry on failure.
 
     `headers` go with the first GET only. No retry and no redirect takes a login in them to another address.
+
+    With `part`, the file is fetched to that path and stays there, whole or not, until the caller deletes it.
+    A retry or a later call goes on after the bytes that are there, if the server still has `size` bytes in all.
+    With any other answer the file is fetched from its start.
     """
     use_cdn_ip = bool(re.match(r"https://(?:\d+\.){3}\d+(?::\d+)?/download(?:\?|$)", url))
     retry_url = url
@@ -813,17 +819,29 @@ async def async_get_file_with_limit(
         else:
             url = normalized_url
 
-    temp_file = tempfile.NamedTemporaryFile()
+    temp_file = open(part, "ab+") if part else tempfile.NamedTemporaryFile()  # noqa: ASYNC230, SIM115 - returned open
     if errcount > 2:
         logger.error(f"Max retries exceeded for {without_rkey(url)}")
         temp_file.close()
         raise httpx.HTTPError("Max retries exceeded")
+    kept = temp_file.seek(0, 2)
+    if kept and kept == size:
+        temp_file.seek(0)
+        return temp_file
     try:
         timeout = httpx.Timeout(30.0, connect=10.0)
         headers = {"Host": _QQ_MEDIA_HOST} if use_cdn_ip else headers
+        if kept:
+            headers = {**(headers or {}), "Range": f"bytes={kept}-"}
         extensions = {"sni_hostname": _QQ_MEDIA_HOST} if use_cdn_ip else None
         async with httpx.AsyncClient(timeout=timeout) as client:
             async with client.stream("GET", url, headers=headers, extensions=extensions) as resp:
+                if kept and resp.headers.get("Content-Range") != f"bytes {kept}-{size - 1}/{size}":
+                    # Not the rest of this file: the server starts over, has another file or refuses to go on.
+                    temp_file.truncate(0)
+                    kept = 0
+                    if resp.status_code == 206:
+                        raise httpx.HTTPError("The server has another file now")
                 resp.raise_for_status()
                 cl = resp.headers.get("Content-Length")
                 if max_bytes is not None and cl is not None:
@@ -833,7 +851,7 @@ async def async_get_file_with_limit(
                     except ValueError:
                         pass  # malformed header; ignore and stream-check
 
-                total = 0
+                total = kept
                 async for chunk in resp.aiter_bytes(chunk_size=65536):
                     if not chunk:
                         continue
@@ -841,6 +859,8 @@ async def async_get_file_with_limit(
                     if max_bytes is not None and total > max_bytes:
                         raise DownloadTooLargeError(f"Downloaded {total} exceeds limit {max_bytes}")
                     temp_file.write(chunk)
+                    if kept:
+                        errcount = 0  # The tries are counted from the last one that got further.
 
                 if temp_file.seek(0, 2) <= 0:
                     raise EOFError("File downloaded is Empty")
@@ -869,6 +889,8 @@ async def async_get_file_with_limit(
                         fresh_url,
                         max_bytes=max_bytes,
                         errcount=errcount + 1,
+                        part=part,
+                        size=size,
                         _normalize=False,
                         _single=True,
                     )
@@ -887,6 +909,8 @@ async def async_get_file_with_limit(
             retry_url,
             max_bytes=max_bytes,
             errcount=errcount + 1,
+            part=part,
+            size=size,
             _normalize=_normalize and retry_url == url,
         )
     except Exception as e:
@@ -901,6 +925,8 @@ async def async_get_file_with_limit(
             retry_url,
             max_bytes=max_bytes,
             errcount=errcount + 1,
+            part=part,
+            size=size,
             _normalize=_normalize and retry_url == url,
         )
     return temp_file
@@ -1033,11 +1059,13 @@ def coolq_text_encode(text: str):
     return text
 
 
-async def download_file_with_limit(download_url: str, max_bytes: Optional[int]) -> IO:
+async def download_file_with_limit(
+    download_url: str, max_bytes: Optional[int], part: Optional[Path] = None, size: Optional[int] = None
+) -> IO:
     """
     Download with size ceiling; raises DownloadTooLargeError on exceed, or other exceptions on error.
     """
-    return await async_get_file_with_limit(download_url, max_bytes=max_bytes)
+    return await async_get_file_with_limit(download_url, max_bytes=max_bytes, part=part, size=size)
 
 
 def download_user_avatar(uid: str):
