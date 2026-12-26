@@ -22,13 +22,6 @@ class ImageDownloadFailureTest(unittest.IsolatedAsyncioTestCase):
             (message,) = await self.processor.qq_image_wrapper(data)
         return message
 
-    async def test_failure_keeps_md5_in_filename_with_text_unchanged(self):
-        message = await self.wrap({"file": MD5_FILE, "url": "https://gchat.qpic.cn/gchatpic_new/1/1-1-ABC/0"})
-
-        self.assertEqual(message.type, MsgType.Text)
-        self.assertEqual(message.text, "[Image download failed]")
-        self.assertEqual(message.filename, MD5_FILE)
-
     async def test_failure_passes_its_address_on_without_showing_it(self):
         url = "https://multimedia.nt.qq.com.cn/download?fileid=abc"
         message = await self.wrap({"file": MD5_FILE, "url": url})

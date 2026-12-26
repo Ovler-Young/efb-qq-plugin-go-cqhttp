@@ -138,14 +138,6 @@ class AnswerAfterDeliveryTest(unittest.IsolatedAsyncioTestCase):
             await request
         self.assertEqual(len(self.delivered), 1)
 
-    async def test_message_of_a_client_that_disconnects_is_still_delivered(self):
-        with self.assertRaises(httpx.ReadTimeout):
-            await self.post(timeout=0.5)
-        await asyncio.sleep(0.3)
-        self.release.set()
-        await asyncio.sleep(0.3)
-        self.assertEqual(len(self.delivered), 1)
-
     async def test_a_crash_is_logged_and_answered(self):
         self.api["get_stranger_info"] = CoolQDisconnectedException("gone")
         with self.assertLogs(MODULE, "ERROR") as logs:

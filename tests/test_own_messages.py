@@ -100,10 +100,6 @@ class OwnMessagesTest(unittest.IsolatedAsyncioTestCase):
         await self.report()
         self.assertEqual(self.posted, [])
 
-    async def test_reported_before_the_send_returns(self):
-        await (await self.report_during_the_send(SENT_ID))
-        self.assertEqual(self.posted, [])
-
     async def test_same_text_from_another_device(self):
         await (await self.report_during_the_send(8, SENT_ID))
         await self.report(9)

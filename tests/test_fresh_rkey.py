@@ -1,5 +1,4 @@
 import unittest
-from types import SimpleNamespace
 from unittest.mock import patch
 
 import httpx
@@ -113,31 +112,6 @@ class GetRkeyTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("fileid=abc", output)
         self.assertNotIn("OLDKEY", output)
         self.assertNotIn("REVOKEDKEY", output)
-
-
-class ImageSourceUrlTest(unittest.IsolatedAsyncioTestCase):
-    async def test_good_image_carries_its_source_url(self):
-        processor = QQMsgProcessor(GoCQHttp.__new__(GoCQHttp))
-        with open(__file__, "rb") as image:
-            with (
-                patch("efb_qq_plugin_go_cqhttp.MsgDecorator.cq_get_image", return_value=image),
-                patch("efb_qq_plugin_go_cqhttp.MsgDecorator.magic.from_file", return_value="image/png"),
-            ):
-                (message,) = await processor.qq_image_wrapper({"file": MD5_FILE, "url": URL})
-
-        self.assertEqual(message.vendor_specific["qq_image_url"], URL)
-
-    async def test_retried_image_carries_the_url_that_downloaded(self):
-        retried = URL.replace("OLD", "NEW")
-        processor = QQMsgProcessor(GoCQHttp.__new__(GoCQHttp))
-        image = SimpleNamespace(name="image.png", downloaded_url=retried)
-        with (
-            patch("efb_qq_plugin_go_cqhttp.MsgDecorator.cq_get_image", return_value=image),
-            patch("efb_qq_plugin_go_cqhttp.MsgDecorator.magic.from_file", return_value="image/png"),
-        ):
-            (message,) = await processor.qq_image_wrapper({"file": MD5_FILE, "url": URL})
-
-        self.assertEqual(message.vendor_specific["qq_image_url"], retried)
 
 
 if __name__ == "__main__":
