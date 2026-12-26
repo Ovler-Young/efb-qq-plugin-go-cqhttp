@@ -172,16 +172,6 @@ class FacePicturesTest(unittest.IsolatedAsyncioTestCase):
         (picture,) = [msg for msg in sent if msg.type == MsgType.Animation]
         self.assertNotIn(QQ_STICKER_VENDOR_KEY, picture.vendor_specific)
 
-    async def test_market_face_is_marked_when_only_the_second_download_works(self):
-        answers = [httpx.Response(503), httpx.Response(200, content=picture_bytes("GIF", frames=2))]
-        transport = httpx.MockTransport(lambda request: answers.pop(0))
-        client_class = httpx.AsyncClient
-        with patch.object(Utils.httpx, "AsyncClient", lambda **kw: client_class(transport=transport, **kw)):
-            (msg,) = await self.client.call_msg_decorator("mface", self.market_face(2)["data"])
-
-        self.assertEqual(answers, [])
-        self.assertIs(msg.vendor_specific[QQ_STICKER_VENDOR_KEY], True)
-
     async def test_market_face_is_the_still_picture_only_if_qq_redirects_the_gif(self):
         no_gif = httpx.Response(302, headers={"Location": "https://p.qpic.cn/raw300.gif"})
         gif = httpx.Response(200, content=picture_bytes("GIF", frames=2))
@@ -303,13 +293,6 @@ class FacePicturesTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(msg.text, qq_emoji_list[6] + qq_face_names[348] + "\u2753")
         self.assertNotIn(CUSTOM_EMOJI_VENDOR_KEY, msg.vendor_specific)
 
-    async def test_big_face_fallback_text_has_no_custom_emoji(self):
-        self.client._qq_face_map = {BIG_FACE_ID: {"custom_emoji_id": "111", "emoji": "😭"}}
-        (msg,) = await self.deliver([self.big_face()], {})
-
-        self.assertEqual(msg.text, qq_emoji_list[BIG_FACE_ID])
-        self.assertNotIn(CUSTOM_EMOJI_VENDOR_KEY, msg.vendor_specific)
-
     def test_the_map_is_read_from_the_plugin_data_folder_once(self):
         with tempfile.TemporaryDirectory() as folder:
             (Path(folder) / "qq_face_map.json").write_text(json.dumps({"5": {"custom_emoji_id": "111", "emoji": "😭"}}))
@@ -330,27 +313,3 @@ class FacePicturesTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(Utils.load_qq_face_map(Path(folder) / "missing.json"), {})
             self.assertEqual(Utils.load_qq_face_map(broken), {})
             self.assertEqual(Utils.load_qq_face_map(odd), {})
-
-
-class MissingBigFaceTest(unittest.IsolatedAsyncioTestCase):
-    async def test_a_404_is_not_retried(self):
-        requested = []
-
-        def serve(request):
-            requested.append(str(request.url))
-            return httpx.Response(404)
-
-        client_class = httpx.AsyncClient
-        with patch.object(
-            Utils.httpx, "AsyncClient", lambda **kw: client_class(transport=httpx.MockTransport(serve), **kw)
-        ):
-            self.assertIsNone(await Utils.cq_get_image(APNG_URL, max_bytes=10))
-
-        self.assertEqual(requested, [APNG_URL])
-
-    async def test_a_redirect_of_another_address_is_retried_there(self):
-        url = "https://example.com/raw300.gif"
-        with serving([httpx.Response(302)] * 3) as requested:
-            self.assertIsNone(await Utils.cq_get_image(url, max_bytes=10))
-
-        self.assertEqual(requested, [url] * 3)

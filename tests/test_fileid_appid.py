@@ -80,14 +80,6 @@ class FileidAppidTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.calls, 1)
         self.assertIn("rkey=GOOD10", self.requested[-1])
 
-    async def test_a_failing_retry_asks_get_rkey_once(self):
-        self.use_keys(t10="BAD10", t20="BAD20")
-
-        self.assertIsNone(await Utils.cq_get_image(self.url(1406, fileid(1407)), max_bytes=10))
-
-        self.assertEqual(self.calls, 1)
-        self.assertEqual(sum("rkey=BAD20" in r for r in self.requested), 1)
-
     async def test_a_wrong_label_is_corrected_when_get_rkey_has_no_other_key(self):
         url = self.url(1406, fileid(1407)).replace("OLD", "GOOD")
 

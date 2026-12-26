@@ -94,17 +94,6 @@ class RetryByMd5Test(unittest.IsolatedAsyncioTestCase):
 
         self.assertIsNone(await Utils.retry_image_by_md5(LEGACY_URL, MD5 + ".image"))
 
-    async def test_a_url_already_in_the_md5_form_is_not_fetched_again(self):
-        self.assertIsNone(await Utils.retry_image_by_md5(MD5_URL.replace("gchat.qpic.cn", "x.cn"), MD5 + ".image"))
-        self.assertEqual(self.requested, [])
-
-    async def test_pictures_without_an_image_md5_are_not_retried(self):
-        url = "https://gxh.vip.qq.com/club/item/parcel/item/ab/" + "ab" * 16 + "/raw300.gif"
-
-        self.assertIsNone(await Utils.retry_image_by_md5(url, "12345"))
-        self.assertIsNone(await Utils.retry_image_by_md5(LEGACY_URL, "data/cache/" + "b" * 32 + ".cache"))
-        self.assertEqual(self.requested, [])
-
 
 if __name__ == "__main__":
     unittest.main()

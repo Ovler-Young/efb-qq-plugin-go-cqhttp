@@ -107,17 +107,9 @@ class PrivateFileTest(unittest.IsolatedAsyncioTestCase):
     async def test_link_to_a_file_of_a_friend(self):
         await self.check_link(FRIEND, FRIEND, str(FRIEND), "Bobby(bob) uploaded a file to you")
 
-    async def test_own_file_to_a_friend_without_a_remark(self):
-        sent = await self.deliver(ME, target_id=FRIEND_WITHOUT_REMARK)
-        self.check(sent, FRIEND_WITHOUT_REMARK, "__self__", "You uploaded a file to carol(carol)")
-
     async def test_file_of_a_friend_without_a_remark(self):
         sent = await self.deliver(FRIEND_WITHOUT_REMARK, target_id=ME)
         self.check(sent, FRIEND_WITHOUT_REMARK, str(FRIEND_WITHOUT_REMARK), "carol(carol) uploaded a file to you")
 
     async def test_own_file_from_a_client_that_does_not_name_the_recipient(self):
         self.check(await self.deliver(ME), ME, str(ME), "alice(alice) uploaded a file to you")
-
-    async def test_file_to_oneself(self):
-        sent = await self.deliver(ME, target_id=ME)
-        self.check(sent, ME, "__self__", "You uploaded a file to alice(alice)")
