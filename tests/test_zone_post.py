@@ -94,7 +94,7 @@ class ZonePostTest(unittest.IsolatedAsyncioTestCase):
             if self.page is None:
                 await asyncio.Event().wait()
             return httpx.Response(200, html=self.page)
-        if request.url.path == "/psc/broken":
+        if request.url.path.endswith("/psc/broken"):
             if self.broken is None:
                 await asyncio.Event().wait()
             status, headers = self.broken
