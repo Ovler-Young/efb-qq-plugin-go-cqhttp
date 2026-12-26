@@ -233,13 +233,9 @@ class QQMsgProcessor:
             efb_msg.type = MsgType.Text
             if data.get("file"):
                 efb_msg.filename = data["file"]
-            url = data.get("url", "")
-            if "gchatpic_new" in url:
-                efb_msg.text = "[Image download failed]"
-            else:
-                efb_msg.text = (
-                    f"[Image download failed locally, but receiving platform may still be able to load it]\n{url}"
-                )
+            efb_msg.text = "[Image download failed]"
+            # Not shown, as it has a key and often no longer works. The image fallback middleware reads it.
+            efb_msg.vendor_specific["qq_image_url"] = data["url"]
             self.logger.warning(
                 "Image download failed. URL: %s, File: %s",
                 without_rkey(data.get("url", "N/A")),
@@ -873,7 +869,7 @@ class QQMsgProcessor:
             efb_msg.text = f"[Video exceeds size limit ({mb} MB). Not auto-downloaded]\n{data.get('url','')}"
         except Exception:
             efb_msg.type = MsgType.Text
-            efb_msg.text = f"[Video download failed]\n{data.get('url', '')}"
+            efb_msg.text = "[Video download failed]"
             self.logger.warning("Failed to download video from URL: %s", without_rkey(data.get("url", "N/A")))
         return [efb_msg]
 
