@@ -72,12 +72,14 @@ MASTER_HEADER_LENGTH = 100
 # Seconds for reading a shared QQ Zone post and downloading its pictures and videos.
 ZONE_POST_TIMEOUT = 60
 
-# Seconds for looking such a post up in the store of the QQ Zone mirror, and for downloading the files of a stored one.
-# If either is not enough, the post is read from its page, with the whole time above.
+# Seconds for looking such a post up in the store of the QQ Zone mirror or keeping it there, and for downloading the
+# files of a stored one. If the lookup or the files take longer, the post is read from its page, with the whole time
+# above.
 ZONE_STORE_TIMEOUT = 5
 ZONE_STORE_FILES_TIMEOUT = 30
 
-# A lookup that hangs keeps its thread, so it has one of its own. The shared ones are few, and all messages need them.
+# A call of the store that hangs keeps its thread, so it has one of its own. The shared ones are few, and all messages
+# need them.
 ZONE_STORE_THREAD = ThreadPoolExecutor(max_workers=1)
 
 # What QQ Zone puts into the text of a post for a face, a mention and a link.
@@ -197,10 +199,15 @@ def _zone_post_content(post: dict) -> "tuple[str, list[dict]]":
     return "\n\n".join(filter(None, blocks)), items
 
 
+def _zone_mirror():
+    """The QQ Zone mirror, a middleware; None if this EFB does not have it."""
+    return next((each for each in coordinator.middlewares if each.middleware_id == "qzone.mirror"), None)
+
+
 def _stored_zone_post(uin: int, post_id: str) -> "tuple[str, list[dict]] | None":
-    """Text and files of a QQ Zone post in the store of the QQ Zone mirror, a middleware; None if it is not there.
+    """Text and files of a QQ Zone post in the store of the QQ Zone mirror; None if it is not there.
     The `headers` of a file are those for reading it from the mirror's own server, or None if it is not on that."""
-    mirror = next((each for each in coordinator.middlewares if each.middleware_id == "qzone.mirror"), None)
+    mirror = _zone_mirror()
     post = mirror.shared_post(uin, post_id) if hasattr(mirror, "shared_post") else None
     if not post:
         return None
@@ -734,13 +741,24 @@ class QQMsgProcessor:
             picture.file.close()
         return "", {}
 
+    async def _keep_zone_post(self, page, link):
+        """Give the post on the page at `link` to the QQ Zone mirror, which then has it stored for the next share."""
+        try:
+            if keep := getattr(_zone_mirror(), "keep_shared_post", None):
+                kept = asyncio.get_running_loop().run_in_executor(ZONE_STORE_THREAD, keep, page)
+                await asyncio.wait_for(kept, ZONE_STORE_TIMEOUT)
+        except Exception as e:  # noqa: BLE001 - whatever goes wrong, this share has all it needs
+            # Without the error's text, as a database error can have the whole post in it.
+            self.logger.warning("QQ Zone post not kept in the store, %s %s", type(e).__name__, link)
+
     async def _zone_post_messages(self, meta):
         """The post on a QQ Zone card: its whole text, then its pictures and videos. Empty if it cannot be read."""
-        link, text, items, pictures, reasons = "", "", [], {}, set()
+        link, page, text, items, pictures, reasons = "", None, "", [], {}, set()
 
         async def read():
-            nonlocal text, items
-            text, items = _zone_post_content(await _read_zone_post(link))
+            nonlocal page, text, items
+            page = await _read_zone_post(link)
+            text, items = _zone_post_content(page)
             on_qq = [item for item in items if _is_qq_url(item["url"])]
             if len(on_qq) < len(items):
                 reasons.add("not on a QQ host")
@@ -758,6 +776,8 @@ class QQMsgProcessor:
         if not text:
             self.logger.error("QQ Zone post not read, its card is sent as it is: %s %s", error, link)
             return []
+        if page:
+            await self._keep_zone_post(page, link)
         if len(pictures) < len(items):
             self.logger.error("QQ Zone post: %d of %d pictures, %s %s", len(pictures), len(items), error, link)
             text += f"\n\n[图片和视频共 {len(items)} 个，这里有 {len(pictures)} 个]"

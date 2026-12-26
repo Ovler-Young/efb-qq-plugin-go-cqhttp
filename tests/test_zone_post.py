@@ -59,12 +59,17 @@ class Mirror:
 
     middleware_id = "qzone.mirror"
 
-    def __init__(self, shared_post):
+    def __init__(self, shared_post, keep=lambda: None):
         self.answer, self.asked = shared_post, []
+        self.keep, self.kept = keep, []
 
     def shared_post(self, uin, post_id):
         self.asked.append((uin, post_id))
         return self.answer()
+
+    def keep_shared_post(self, page):
+        self.kept.append(page)
+        self.keep()
 
     def saved_headers(self, address):
         return LOGIN if address.startswith(SAVED) else None
@@ -182,6 +187,31 @@ class ZonePostTest(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(await self.delivered(Mirror(lambda post=stored: post)), from_page)
                 self.assertNotIn("example.com", self.hosts)
                 self.assertNotIn(LOGIN["Authorization"], str(logs.output))
+
+    async def test_a_post_read_from_its_page_is_kept_and_a_store_that_fails_changes_nothing(self):
+        released = threading.Event()
+        self.addCleanup(released.set)
+        post = cells("小明", "全文", [picture("https://m.qpic.cn/psc/1")])
+        self.page = page(post)
+        from_page = await self.delivered()
+        stores = {"keeps it": lambda: None, "raises": lambda: 1 / 0, "hangs": lambda: released.wait(10)}
+        for reason, keep in stores.items():
+            mirror = Mirror(lambda: None, keep)
+            with (
+                self.subTest(reason),
+                patch("efb_qq_plugin_go_cqhttp.MsgDecorator.ZONE_STORE_TIMEOUT", 0.5),
+                self.assertNoLogs(level="ERROR"),
+            ):
+                self.assertEqual(await asyncio.wait_for(self.delivered(mirror), 5), from_page)
+                self.assertEqual(mirror.kept, [post])
+
+    async def test_a_post_is_kept_when_the_time_for_its_files_is_up(self):
+        post = cells("小明", "全文", [picture("https://m.qpic.cn/psc/broken")])
+        self.page, self.broken = page(post), None
+        mirror = Mirror(lambda: None)
+        with patch("efb_qq_plugin_go_cqhttp.MsgDecorator.ZONE_POST_TIMEOUT", 0.5), self.assertLogs(level="ERROR"):
+            await self.delivered(mirror)
+        self.assertEqual(mirror.kept, [post])
 
     async def test_the_mirrors_server_is_not_asked_for_what_a_page_names(self):
         self.page = page(cells("小明", "全文", [picture("https://m.qpic.cn/psc/1"), picture(f"{SAVED}/psc/2")]))
