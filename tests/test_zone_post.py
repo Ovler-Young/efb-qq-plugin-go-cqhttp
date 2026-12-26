@@ -13,6 +13,7 @@ from PIL import Image
 
 from efb_qq_plugin_go_cqhttp.GoCQHttp import GoCQHttp
 from efb_qq_plugin_go_cqhttp.MsgDecorator import QQMsgProcessor
+from efb_qq_plugin_go_cqhttp.Utils import BROWSER_HEADERS
 
 POST = "0123456789abcdef01234567"
 TAG = "3f13931f-0000-11f1-a5eb-525400461000"
@@ -82,7 +83,7 @@ class ZonePostTest(unittest.IsolatedAsyncioTestCase):
         self.client = GoCQHttp.__new__(GoCQHttp)
         self.client.msg_decorator = QQMsgProcessor(self.client)
         self.client.file_size_limit_bytes = 50 * 1024 * 1024
-        self.hosts = []
+        self.hosts, self.requests = [], []
         transport = httpx.MockTransport(self.answer)
         patcher = patch("httpx.AsyncClient", functools.partial(httpx.AsyncClient, transport=transport))
         patcher.start()
@@ -90,6 +91,7 @@ class ZonePostTest(unittest.IsolatedAsyncioTestCase):
 
     async def answer(self, request):
         self.hosts.append(request.url.host)
+        self.requests.append(request)
         login = LOGIN["Authorization"] if request.url.host == "files.example.com" else None
         self.assertEqual(request.headers.get("Authorization"), login)
         if request.url.host == "mobile.qzone.qq.com":
@@ -219,6 +221,22 @@ class ZonePostTest(unittest.IsolatedAsyncioTestCase):
             (_, text, *_), _ = await self.delivered(Mirror(lambda: None))
         self.assertIn("[图片和视频共 2 个，这里有 1 个]", text)
         self.assertNotIn("files.example.com", self.hosts)
+
+    async def test_qq_is_asked_with_the_headers_of_a_browser_and_the_mirrors_server_is_not(self):
+        broken = picture("https://m.qpic.cn/psc/broken")
+        video = picture("https://m.qpic.cn/psc/2", "https://photovideo.photo.qq.com/video.mp4")
+        self.page, self.broken = page(cells("小明", "全文", [broken, video])), (503, {})
+        with self.assertLogs(level="ERROR"):
+            await self.delivered(Mirror(lambda: cells("小明", "全文", [picture(f"{SAVED}/psc/1"), broken])))
+
+        # The broken picture is asked for once from the store and three times from the page.
+        hosts = ["mobile.qzone.qq.com", "h5.qzone.qq.com", *["m.qpic.cn"] * 4, "photovideo.photo.qq.com"]
+        self.assertCountEqual(self.hosts, ["files.example.com", *hosts])
+        for request in self.requests:
+            with self.subTest(str(request.url)):
+                sent = {name: request.headers.get(name) for name in BROWSER_HEADERS}
+                self.assertEqual(sent == BROWSER_HEADERS, request.url.host != "files.example.com")
+                self.assertNotIn("Cookie", request.headers)
 
     async def test_the_whole_text_and_every_picture_arrive_in_order(self):
         for count in (1, 11, 42):

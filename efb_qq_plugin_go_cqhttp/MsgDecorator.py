@@ -20,6 +20,7 @@ from PIL import Image
 
 from .image_cache import md5_of_file
 from .Utils import (
+    BROWSER_HEADERS,
     CUSTOM_EMOJI_VENDOR_KEY,
     QQ_SHOP_STICKER_VENDOR_KEY,
     QQ_STICKER_VENDOR_KEY,
@@ -28,6 +29,7 @@ from .Utils import (
     cq_get_image,
     download_error,
     download_file,
+    download_headers,
     download_voice,
     download_file_with_limit,
     DownloadTooLargeError,
@@ -147,7 +149,12 @@ def _zone_post_link(meta: dict) -> str:
 
 async def _read_zone_post(link: str) -> dict:
     """The post on the public page at `link`, read without a login."""
-    async with httpx.AsyncClient(follow_redirects=True, timeout=ZONE_POST_TIMEOUT) as client:
+    accept = (  # what the same browser sends when it opens a page
+        "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8,"
+        "application/signed-exchange;v=b3;q=0.7"
+    )
+    headers = {**BROWSER_HEADERS, "Accept": accept}
+    async with httpx.AsyncClient(follow_redirects=True, timeout=ZONE_POST_TIMEOUT, headers=headers) as client:
         response = await client.get(link)
     page = response.text
     start = re.search(r"var FrontPage\s*=\s*\{.*?\bdata\s*:\s*(?=\{)", page, re.DOTALL)
@@ -640,12 +647,14 @@ class QQMsgProcessor:
                 return items
             await asyncio.sleep(ALBUM_LIST_PAUSE)
 
-    async def _download_media(self, items, pictures, reasons):
+    async def _download_media(self, items, pictures, reasons, headers=None):
         """Download pictures and videos, four at once. Each goes into `pictures` under its number as soon as it is
-        there, so that it is not lost when the time is up. Why one failed goes into `reasons`."""
+        there, so that it is not lost when the time is up. Why one failed goes into `reasons`. `headers` are those for
+        QQ's servers; the QQ Zone mirror's own server does not get them."""
         slots = asyncio.Semaphore(4)
 
         async def fetch(number, item):
+            download_headers.set(headers if item.get("headers") is None else None)
             async with slots:
                 if "headers" in item:
                     picture = await self._stored_file(item)
@@ -729,7 +738,8 @@ class QQMsgProcessor:
             )
             text, items = await asyncio.wait_for(lookup, ZONE_STORE_TIMEOUT) or ("", [])
             if all(item["headers"] is not None or _is_qq_url(item["url"]) for item in items):
-                await asyncio.wait_for(self._download_media(items, pictures, reasons), ZONE_STORE_FILES_TIMEOUT)
+                download = self._download_media(items, pictures, reasons, BROWSER_HEADERS)
+                await asyncio.wait_for(download, ZONE_STORE_FILES_TIMEOUT)
             else:
                 reasons.add("not on a QQ host")
         except Exception as e:  # noqa: BLE001 - whatever goes wrong, there still is the page
@@ -762,7 +772,7 @@ class QQMsgProcessor:
             on_qq = [item for item in items if _is_qq_url(item["url"])]
             if len(on_qq) < len(items):
                 reasons.add("not on a QQ host")
-            await self._download_media(on_qq, pictures, reasons)
+            await self._download_media(on_qq, pictures, reasons, BROWSER_HEADERS)
 
         try:
             link = _zone_post_link(meta)
