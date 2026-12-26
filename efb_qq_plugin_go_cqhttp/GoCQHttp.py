@@ -5,6 +5,8 @@ import tempfile
 import threading
 import time
 import uuid
+from collections import deque
+from concurrent.futures import Future
 from datetime import datetime, timedelta, timezone
 from typing import Any, BinaryIO, Dict, List, Optional, Tuple, Union
 
@@ -168,6 +170,9 @@ class GoCQHttp(BaseClient):
         self.msg_decorator = QQMsgProcessor(instance=self)
         self._qq_face_map: Optional[Dict[int, Dict[str, str]]] = None
         self._message_tasks: set[asyncio.Task] = set()
+        # The latest messages sent from here that the QQ client has not reported yet:
+        # the UID of the chat, and the ID of the message, which is None if the call failed.
+        self._sends: deque[tuple[str, Future]] = deque(maxlen=100)
 
         self.loop = asyncio.get_event_loop()
         self.shutdown_event = asyncio.Event()
@@ -488,6 +493,9 @@ class GoCQHttp(BaseClient):
                     chat: PrivateChat = await self.chat_manager.build_efb_chat_as_private(context)
                 else:
                     chat = await self.chat_manager.build_efb_chat_as_group(context)
+
+                if is_self_sent and await self._is_sent_from_here(chat.uid, coolq_msg_id):
+                    return
 
                 text = "".join(element["data"]["text"] for element in msg_elements if element["type"] == "text")
                 kinds = {element["type"] for element in msg_elements}
@@ -1360,8 +1368,29 @@ class GoCQHttp(BaseClient):
 
     async def coolq_send_message(self, msg_type, uid, message):
         keyword = msg_type if msg_type != "private" else "user"
-        res = await self.coolq_api_query("send_msg", message_type=msg_type, **{keyword + "_id": uid}, message=message)
-        return str(uid) + "_" + str(res["message_id"])
+        message_id, sent = None, Future()
+        self._sends.append((f"{msg_type}_{uid}", sent))
+        try:
+            res = await self.coolq_api_query(
+                "send_msg", message_type=msg_type, **{keyword + "_id": uid}, message=message
+            )
+            message_id = res["message_id"]
+        finally:
+            sent.set_result(message_id)
+        return str(uid) + "_" + str(message_id)
+
+    async def _is_sent_from_here(self, chat_uid: str, message_id: int) -> bool:
+        """
+        Whether the QQ client reports a message that `coolq_send_message` sent, and not one from another device.
+
+        The report can come before the call returns the ID, so a call to the same chat that still runs is waited for.
+        A call accounts for one report only: QQ can give a private message from another device the same ID.
+        """
+        for send in list(self._sends):
+            if send[0] == chat_uid and await asyncio.wrap_future(send[1]) == message_id and send in self._sends:
+                self._sends.remove(send)
+                return True
+        return False
 
     async def coolq_send_file(self, msg_type, uid, path, filename):
         """
