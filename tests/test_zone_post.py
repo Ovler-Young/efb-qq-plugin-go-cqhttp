@@ -3,11 +3,12 @@ import functools
 import hashlib
 import io
 import json
+import threading
 import unittest
 from unittest.mock import patch
 
 import httpx
-from ehforwarderbot import MsgType
+from ehforwarderbot import MsgType, coordinator
 from PIL import Image
 
 from efb_qq_plugin_go_cqhttp.GoCQHttp import GoCQHttp
@@ -20,6 +21,8 @@ CARD_LINK = (
     f"https://mobile.qzone.qq.com/l?a=311&banner_type=0&i={POST}&sharetag={TAG}&u=10001&sg=84&loginfrom=4&g=1502"
 )
 HEAD = "【QQ空间】小明 2026-12-24 15:18:13"
+SAVED = "https://files.example.com/qzone"
+LOGIN = {"Authorization": "Basic bWFkZTp1cA=="}
 CHECKED_LINK = "https%3A//www.urlshare.cn/umirror_url_check?url=https%253A%252F%252Fexample.com%252Fs%252F1&x=1"
 
 
@@ -51,6 +54,22 @@ def page(post, ret=0, message=""):
     return f"<script>var FrontPage = {{loginUin : 'NaN',module : \"detail\",data   : {answer},times  : {{}}}};</script>"
 
 
+class Mirror:
+    """The QQ Zone mirror as the plugin sees it: a middleware with stored posts and a server with their files."""
+
+    middleware_id = "qzone.mirror"
+
+    def __init__(self, shared_post):
+        self.answer, self.asked = shared_post, []
+
+    def shared_post(self, uin, post_id):
+        self.asked.append((uin, post_id))
+        return self.answer()
+
+    def saved_headers(self, address):
+        return LOGIN if address.startswith(SAVED) else None
+
+
 class ZonePostTest(unittest.IsolatedAsyncioTestCase):
     """A QQ Zone card has only the start of the post and one picture; the post's public page has all of it."""
 
@@ -66,6 +85,8 @@ class ZonePostTest(unittest.IsolatedAsyncioTestCase):
 
     async def answer(self, request):
         self.hosts.append(request.url.host)
+        login = LOGIN["Authorization"] if request.url.host == "files.example.com" else None
+        self.assertEqual(request.headers.get("Authorization"), login)
         if request.url.host == "mobile.qzone.qq.com":
             self.assertEqual(str(request.url), LINK)
             return httpx.Response(302, headers={"location": "https://h5.qzone.qq.com/ugc/share/?appid=311"})
@@ -92,6 +113,82 @@ class ZonePostTest(unittest.IsolatedAsyncioTestCase):
             if message.file:
                 self.addCleanup(message.file.close)
         return messages
+
+    async def delivered(self, *middlewares):
+        """All that the master gets of the messages, with these middlewares in EFB."""
+        self.hosts.clear()
+        with patch.object(coordinator, "middlewares", list(middlewares)):
+            messages = await self.deliver()
+        return [
+            (message.type, message.text, message.filename, message.mime, message.file and message.file.read())
+            for message in messages
+        ]
+
+    async def test_a_stored_post_arrives_as_from_its_page_which_is_not_read(self):
+        def post(files):
+            video = f"{files}/video.mp4"
+            pictures = [f"{files}/psc/1", f"{files}/gif/2", "https://m.qpic.cn/psc/3"]
+            original = cells("小刚", "原文", [picture(f"{files}/psc/4"), picture(f"{files}/psc/5", video)])
+            pictures = [picture(address) for address in pictures]
+            return cells("小明", "全文", pictures, cell_video={"videourl": video}, cell_original=original)
+
+        self.page = page(post("https://m.qpic.cn"))
+        from_page = await self.delivered()
+        mirror = Mirror(lambda: post(SAVED))
+        self.assertEqual(await self.delivered(mirror), from_page)
+        self.assertEqual(len(from_page), 7)
+        self.assertEqual(mirror.asked, [(10001, POST)])
+        self.assertEqual(set(self.hosts), {"files.example.com", "m.qpic.cn"})
+
+    async def test_the_page_is_read_if_the_store_does_not_have_the_post_or_fails(self):
+        released = threading.Event()
+        self.addCleanup(released.set)
+        self.page = page(cells("小明", "全文", [picture("https://m.qpic.cn/psc/1")]))
+        from_page = await self.delivered()
+        answers = {
+            "not there": lambda: None,
+            "raises": lambda: 1 / 0,
+            "not a post": lambda: {"cell_comm": {}},
+            "hangs": lambda: released.wait(30),
+        }
+        for reason, answer in answers.items():
+            mirror = Mirror(answer)
+            with (
+                self.subTest(reason),
+                patch("efb_qq_plugin_go_cqhttp.MsgDecorator.ZONE_STORE_TIMEOUT", 0.5),
+                self.assertNoLogs(level="ERROR"),
+            ):
+                self.assertEqual(await self.delivered(mirror), from_page)
+                self.assertEqual(mirror.asked, [(10001, POST)])
+
+    async def test_the_page_is_read_if_a_stored_file_cannot_be_had(self):
+        pictures = [picture("https://m.qpic.cn/psc/1"), picture("https://m.qpic.cn/psc/2")]
+        self.page = page(cells("小明", "全文", pictures))
+        from_page = await self.delivered()
+        for reason, address, self.broken in (
+            ("not there", f"{SAVED}/psc/broken", (404, {})),
+            ("somewhere else", f"{SAVED}/psc/broken", (302, {"location": "https://example.com/psc/2"})),
+            ("not a picture", f"{SAVED}/video.mp4", None),
+            ("not in time", f"{SAVED}/psc/broken", None),
+            ("on no known host", "https://example.com/psc/2", None),
+        ):
+            stored = cells("小明", "全文", [picture(f"{SAVED}/psc/1"), picture(address)])
+            with (
+                self.subTest(reason),
+                patch("efb_qq_plugin_go_cqhttp.MsgDecorator.ZONE_STORE_FILES_TIMEOUT", 0.5),
+                self.assertNoLogs(level="ERROR"),
+                self.assertLogs(level="WARNING") as logs,
+            ):
+                self.assertEqual(await self.delivered(Mirror(lambda post=stored: post)), from_page)
+                self.assertNotIn("example.com", self.hosts)
+                self.assertNotIn(LOGIN["Authorization"], str(logs.output))
+
+    async def test_the_mirrors_server_is_not_asked_for_what_a_page_names(self):
+        self.page = page(cells("小明", "全文", [picture("https://m.qpic.cn/psc/1"), picture(f"{SAVED}/psc/2")]))
+        with self.assertLogs(level="ERROR"):
+            (_, text, *_), _ = await self.delivered(Mirror(lambda: None))
+        self.assertIn("[图片和视频共 2 个，这里有 1 个]", text)
+        self.assertNotIn("files.example.com", self.hosts)
 
     async def test_the_whole_text_and_every_picture_arrive_in_order(self):
         for count in (1, 11, 42):

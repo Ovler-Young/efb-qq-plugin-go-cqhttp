@@ -6,6 +6,7 @@ import logging
 import re
 import sys
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from itertools import groupby
 from urllib.parse import parse_qs, unquote, urlparse
@@ -22,6 +23,7 @@ from .Utils import (
     CUSTOM_EMOJI_VENDOR_KEY,
     QQ_SHOP_STICKER_VENDOR_KEY,
     QQ_STICKER_VENDOR_KEY,
+    async_get_file_with_limit,
     cached_image,
     cq_get_image,
     download_error,
@@ -69,6 +71,14 @@ MASTER_HEADER_LENGTH = 100
 
 # Seconds for reading a shared QQ Zone post and downloading its pictures and videos.
 ZONE_POST_TIMEOUT = 60
+
+# Seconds for looking such a post up in the store of the QQ Zone mirror, and for downloading the files of a stored one.
+# If either is not enough, the post is read from its page, with the whole time above.
+ZONE_STORE_TIMEOUT = 5
+ZONE_STORE_FILES_TIMEOUT = 30
+
+# A lookup that hangs keeps its thread, so it has one of its own. The shared ones are few, and all messages need them.
+ZONE_STORE_THREAD = ThreadPoolExecutor(max_workers=1)
 
 # What QQ Zone puts into the text of a post for a face, a mention and a link.
 ZONE_TOKEN = re.compile(
@@ -185,6 +195,19 @@ def _zone_post_content(post: dict) -> "tuple[str, list[dict]]":
     if not items and not any(texts):
         raise ValueError("no text or pictures in the post")
     return "\n\n".join(filter(None, blocks)), items
+
+
+def _stored_zone_post(uin: int, post_id: str) -> "tuple[str, list[dict]] | None":
+    """Text and files of a QQ Zone post in the store of the QQ Zone mirror, a middleware; None if it is not there.
+    The `headers` of a file are those for reading it from the mirror's own server, or None if it is not on that."""
+    mirror = next((each for each in coordinator.middlewares if each.middleware_id == "qzone.mirror"), None)
+    post = mirror.shared_post(uin, post_id) if hasattr(mirror, "shared_post") else None
+    if not post:
+        return None
+    text, items = _zone_post_content(post)
+    for item in items:
+        item["headers"] = mirror.saved_headers(item["url"])
+    return text, items
 
 
 class QQMsgProcessor:
@@ -617,7 +640,9 @@ class QQMsgProcessor:
 
         async def fetch(number, item):
             async with slots:
-                if item["type"] == "video":
+                if "headers" in item:
+                    picture = await self._stored_file(item)
+                elif item["type"] == "video":
                     (picture,) = await self.qq_video_wrapper({"url": item["url"], "file": item["id"]})
                 else:
                     picture = await self._qq_picture(item["url"], item["id"])
@@ -630,6 +655,22 @@ class QQMsgProcessor:
         errors = [error for error in await asyncio.gather(*fetches, return_exceptions=True) if error]
         if errors:
             raise errors[0]
+
+    async def _stored_file(self, item):
+        """A picture or video of a stored QQ Zone post; None if it is not there at the first try."""
+        limit = getattr(self.inst, "file_size_limit_bytes", None)
+        try:
+            file = await async_get_file_with_limit(
+                item["url"], limit or None, headers=item["headers"], _normalize=False, _single=True
+            )
+        except Exception:  # noqa: BLE001 - download_error has the reason
+            return None
+        mime = await asyncio.to_thread(magic.from_file, file.name, mime=True)
+        if not mime.startswith(f"{item['type']}/"):
+            file.close()
+            return None
+        kind = MsgType.Video if item["type"] == "video" else MsgType.Animation if "gif" in mime else MsgType.Image
+        return Message(type=kind, file=file, path=file.name, mime=mime, filename=f"{item['id']}.{mime.split('/')[1]}")
 
     async def _album_upload_pictures(self, feed, chat):
         """The pictures and videos of a group album upload in album order, as far as they can be had in time."""
@@ -668,6 +709,31 @@ class QQMsgProcessor:
                 message.filename = f"{md5}.image.{message.mime.split('/')[1]}"
         return messages
 
+    async def _zone_post_from_store(self, link):
+        """The text of the post at `link`, and its pictures and videos by number, as the QQ Zone mirror has it stored.
+        Both are empty if it is not there or one of its files cannot be had."""
+        text, pictures, reasons = "", {}, set()
+        query = parse_qs(urlparse(link).query)
+        if "i" not in query:
+            return text, pictures
+        try:
+            lookup = asyncio.get_running_loop().run_in_executor(
+                ZONE_STORE_THREAD, _stored_zone_post, int(query["u"][0]), query["i"][0]
+            )
+            text, items = await asyncio.wait_for(lookup, ZONE_STORE_TIMEOUT) or ("", [])
+            if all(item["headers"] is not None or _is_qq_url(item["url"]) for item in items):
+                await asyncio.wait_for(self._download_media(items, pictures, reasons), ZONE_STORE_FILES_TIMEOUT)
+            else:
+                reasons.add("not on a QQ host")
+        except Exception as e:  # noqa: BLE001 - whatever goes wrong, there still is the page
+            reasons.add(type(e).__name__)  # not its text, which could have something of the login in it
+        if not reasons:
+            return text, pictures
+        self.logger.warning("QQ Zone post not taken from the store, %s %s", ", ".join(sorted(reasons)), link)
+        for picture in pictures.values():
+            picture.file.close()
+        return "", {}
+
     async def _zone_post_messages(self, meta):
         """The post on a QQ Zone card: its whole text, then its pictures and videos. Empty if it cannot be read."""
         link, text, items, pictures, reasons = "", "", [], {}, set()
@@ -682,7 +748,9 @@ class QQMsgProcessor:
 
         try:
             link = _zone_post_link(meta)
-            await asyncio.wait_for(read(), ZONE_POST_TIMEOUT)
+            text, pictures = await self._zone_post_from_store(link)
+            if not text:
+                await asyncio.wait_for(read(), ZONE_POST_TIMEOUT)
         except Exception as e:  # noqa: BLE001 - whatever goes wrong, the card itself still has to arrive
             reasons.add(repr(e))
         error = ", ".join(sorted(reasons))
