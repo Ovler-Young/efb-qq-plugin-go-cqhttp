@@ -13,6 +13,7 @@ from PIL import Image
 
 from efb_qq_plugin_go_cqhttp.GoCQHttp import GoCQHttp
 from efb_qq_plugin_go_cqhttp.MsgDecorator import QQMsgProcessor
+from efb_qq_plugin_go_cqhttp.Utils import BROWSER_HEADERS
 
 POST = "0123456789abcdef01234567"
 TAG = "3f13931f-0000-11f1-a5eb-525400461000"
@@ -59,12 +60,17 @@ class Mirror:
 
     middleware_id = "qzone.mirror"
 
-    def __init__(self, shared_post):
+    def __init__(self, shared_post, keep=lambda: None):
         self.answer, self.asked = shared_post, []
+        self.keep, self.kept = keep, []
 
     def shared_post(self, uin, post_id):
         self.asked.append((uin, post_id))
         return self.answer()
+
+    def keep_shared_post(self, page):
+        self.kept.append(page)
+        self.keep()
 
     def saved_headers(self, address):
         return LOGIN if address.startswith(SAVED) else None
@@ -77,7 +83,7 @@ class ZonePostTest(unittest.IsolatedAsyncioTestCase):
         self.client = GoCQHttp.__new__(GoCQHttp)
         self.client.msg_decorator = QQMsgProcessor(self.client)
         self.client.file_size_limit_bytes = 50 * 1024 * 1024
-        self.hosts = []
+        self.hosts, self.requests = [], []
         transport = httpx.MockTransport(self.answer)
         patcher = patch("httpx.AsyncClient", functools.partial(httpx.AsyncClient, transport=transport))
         patcher.start()
@@ -85,6 +91,7 @@ class ZonePostTest(unittest.IsolatedAsyncioTestCase):
 
     async def answer(self, request):
         self.hosts.append(request.url.host)
+        self.requests.append(request)
         login = LOGIN["Authorization"] if request.url.host == "files.example.com" else None
         self.assertEqual(request.headers.get("Authorization"), login)
         if request.url.host == "mobile.qzone.qq.com":
@@ -183,12 +190,53 @@ class ZonePostTest(unittest.IsolatedAsyncioTestCase):
                 self.assertNotIn("example.com", self.hosts)
                 self.assertNotIn(LOGIN["Authorization"], str(logs.output))
 
+    async def test_a_post_read_from_its_page_is_kept_and_a_store_that_fails_changes_nothing(self):
+        released = threading.Event()
+        self.addCleanup(released.set)
+        post = cells("小明", "全文", [picture("https://m.qpic.cn/psc/1")])
+        self.page = page(post)
+        from_page = await self.delivered()
+        stores = {"keeps it": lambda: None, "raises": lambda: 1 / 0, "hangs": lambda: released.wait(10)}
+        for reason, keep in stores.items():
+            mirror = Mirror(lambda: None, keep)
+            with (
+                self.subTest(reason),
+                patch("efb_qq_plugin_go_cqhttp.MsgDecorator.ZONE_STORE_TIMEOUT", 0.5),
+                self.assertNoLogs(level="ERROR"),
+            ):
+                self.assertEqual(await asyncio.wait_for(self.delivered(mirror), 5), from_page)
+                self.assertEqual(mirror.kept, [post])
+
+    async def test_a_post_is_kept_when_the_time_for_its_files_is_up(self):
+        post = cells("小明", "全文", [picture("https://m.qpic.cn/psc/broken")])
+        self.page, self.broken = page(post), None
+        mirror = Mirror(lambda: None)
+        with patch("efb_qq_plugin_go_cqhttp.MsgDecorator.ZONE_POST_TIMEOUT", 0.5), self.assertLogs(level="ERROR"):
+            await self.delivered(mirror)
+        self.assertEqual(mirror.kept, [post])
+
     async def test_the_mirrors_server_is_not_asked_for_what_a_page_names(self):
         self.page = page(cells("小明", "全文", [picture("https://m.qpic.cn/psc/1"), picture(f"{SAVED}/psc/2")]))
         with self.assertLogs(level="ERROR"):
             (_, text, *_), _ = await self.delivered(Mirror(lambda: None))
         self.assertIn("[图片和视频共 2 个，这里有 1 个]", text)
         self.assertNotIn("files.example.com", self.hosts)
+
+    async def test_qq_is_asked_with_the_headers_of_a_browser_and_the_mirrors_server_is_not(self):
+        broken = picture("https://m.qpic.cn/psc/broken")
+        video = picture("https://m.qpic.cn/psc/2", "https://photovideo.photo.qq.com/video.mp4")
+        self.page, self.broken = page(cells("小明", "全文", [broken, video])), (503, {})
+        with self.assertLogs(level="ERROR"):
+            await self.delivered(Mirror(lambda: cells("小明", "全文", [picture(f"{SAVED}/psc/1"), broken])))
+
+        # The broken picture is asked for once from the store and three times from the page.
+        hosts = ["mobile.qzone.qq.com", "h5.qzone.qq.com", *["m.qpic.cn"] * 4, "photovideo.photo.qq.com"]
+        self.assertCountEqual(self.hosts, ["files.example.com", *hosts])
+        for request in self.requests:
+            with self.subTest(str(request.url)):
+                sent = {name: request.headers.get(name) for name in BROWSER_HEADERS}
+                self.assertEqual(sent == BROWSER_HEADERS, request.url.host != "files.example.com")
+                self.assertNotIn("Cookie", request.headers)
 
     async def test_the_whole_text_and_every_picture_arrive_in_order(self):
         for count in (1, 11, 42):
