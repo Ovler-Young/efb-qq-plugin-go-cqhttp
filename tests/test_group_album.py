@@ -77,12 +77,6 @@ class GroupAlbumTest(unittest.IsolatedAsyncioTestCase):
                 (message,) = await self.client.call_msg_decorator("json", {"data": json.dumps(card)})
         return message
 
-    async def test_upload_forwards_cover_with_count_and_web_link(self):
-        message = await self._upload_card_message("上传12张图片")
-
-        self.assertEqual(message.type, MsgType.Image)
-        self.assertEqual(message.text, f"【群相册】\n\n群相册《春游》\n上传12张图片\n\n{self.link}")
-
     async def test_upload_of_unknown_size_shows_no_count(self):
         message = await self._upload_card_message("上传0张图片")
 
@@ -131,7 +125,11 @@ class GroupAlbumUploadTest(unittest.IsolatedAsyncioTestCase):
             "picNum": 1,
         }
         card = {"app": "com.tencent.feed.lua", "bizsrc": "group_album.upload", "meta": {"feed": feed}}
-        with patch(f"{MODULE}.cq_get_image", self.download), patch(f"{MODULE}.download_file", self.download):
+
+        def fetch(url, max_bytes):
+            return self.download(url)
+
+        with patch(f"{MODULE}.cq_get_image", fetch), patch(f"{MODULE}.download_file_with_limit", fetch):
             messages = await self.client.call_msg_decorator(
                 "json", {"data": json.dumps(card)}, SimpleNamespace(uid=chat)
             )

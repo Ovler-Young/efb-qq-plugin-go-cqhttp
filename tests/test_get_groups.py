@@ -22,7 +22,6 @@ class GetGroupsTest(unittest.TestCase):
         self.client.group_dict = {group["group_id"]: group for group in self.client.group_list}
         self.client._group_list_loaded = True
         self.client.extra_group_list = []
-        self.client.discuss_list = []
         self.client.chat_manager = ChatBuilder(self.client)
         self.client.update_group_list = AsyncMock()
         self.client.get_external_group_info = AsyncMock(side_effect=lambda group_id: {"group_id": group_id})

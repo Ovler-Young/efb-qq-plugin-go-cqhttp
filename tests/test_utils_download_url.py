@@ -1,6 +1,5 @@
-import time
 import unittest
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 import httpx
 
@@ -114,7 +113,7 @@ class BrowserHeadersTest(unittest.IsolatedAsyncioTestCase):
             self.addCleanup(patcher.stop)
 
         node = "https://192.0.2.1/download?appid=1407"
-        with patch.dict(Utils._rkey_cache, {20: ("NEW", time.monotonic())}):
+        with patch.object(Utils, "_rkey_fetcher", AsyncMock(return_value=[{"type": 20, "rkey": "NEW"}])):
             self.assertIsNone(await Utils.cq_get_image(f"{node}&fileid=1&rkey=OLD", max_bytes=10))
         (await Utils.download_file_with_limit(node, max_bytes=10)).close()
         self.assertIsNone(await Utils.retry_image_by_md5("", "0" * 32 + ".image"))

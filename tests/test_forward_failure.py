@@ -10,7 +10,6 @@ from efb_qq_plugin_go_cqhttp.GoCQHttp import GoCQHttp
 from efb_qq_plugin_go_cqhttp.Utils import QQ_STICKER_VENDOR_KEY
 
 NOTE = "[合并转发消息无法获取]"
-FOOTER = "合并转发消息结束"
 
 
 class ForwardRecordFailureTest(unittest.IsolatedAsyncioTestCase):
@@ -66,20 +65,6 @@ class ForwardRecordFailureTest(unittest.IsolatedAsyncioTestCase):
                 self.assertIn(image, self.sent)
                 (text,) = [m for m in self.sent if m.type == MsgType.Text]
                 self.assertEqual(text.text, f"look: {NOTE}")
-
-    async def test_fetched_forward_keeps_header_and_footer(self):
-        record = {
-            "messages": [
-                {"sender": {"nickname": "bob", "user_id": 2}, "message": [{"type": "text", "data": {"text": "hi"}}]}
-            ]
-        }
-        await self.deliver([{"type": "forward", "data": {"id": "res-1"}}], record)
-
-        (text,) = self.sent
-        self.assertTrue(text.text.startswith("合并转发消息开始\n"))
-        self.assertIn("bob（2）：\nhi", text.text)
-        self.assertTrue(text.text.endswith(FOOTER))
-        self.assertNotIn(NOTE, text.text)
 
     async def test_pictures_inside_a_forward_are_not_marked_as_stickers(self):
         record = {

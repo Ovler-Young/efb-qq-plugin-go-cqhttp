@@ -71,9 +71,10 @@ efb-qq-plugin-go-cqhttp 是 efb-qq-slave 的插件，需要配合 efb-qq-slave �
            access_token:
            api_root: http://127.0.0.1:5700/  # GoCQHttp API接口地址/端口
            api_timeout: 60                   # GoCQHttp API接口超时时间
-           auto_mark_as_read: false          # 自动标记为已读，暂时解决部分QQ客户端（特别是手表协议下）在未读消息多的时候丢消息的问题
+           auto_mark_as_read: false          # 自动将私聊消息标记为已读。群消息由 go-cqhttp 在收到时自行标记，以免未读过多时丢消息（需使用 Ovler-Young/go-cqhttp 的 new 分支）
            handle_own_messages: true         # 处理来自自己的消息，默认关闭
            host: 127.0.0.1                   # efb-qq-slave 所监听的地址用于接收消息
            port: 8000                        # 同上
+           qrcode_path: /path/to/qrcode.png  # 可选。go-cqhttp 工作目录中 qrcode.png 的绝对路径，两者须在同一台机器上。QQ 需要扫码登录时，二维码会发送到主端，更换后自动更新（需使用 Ovler-Young/go-cqhttp 的 new 分支）
 
 3. 启动 ``ehforwarderbot``，大功告成！

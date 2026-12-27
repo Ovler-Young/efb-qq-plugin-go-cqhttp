@@ -1,5 +1,6 @@
 import asyncio
 import copy
+import json
 import logging
 import tempfile
 import threading
@@ -8,6 +9,8 @@ import uuid
 from collections import deque
 from concurrent.futures import Future
 from datetime import datetime, timedelta, timezone
+from io import BytesIO
+from pathlib import Path
 from typing import Any, BinaryIO, Dict, List, Optional, Tuple, Union
 
 import aiocqhttp
@@ -40,11 +43,11 @@ from quart.app import Quart
 from .ChatMgr import ChatManager
 from .Exceptions import (
     CoolQAPIFailureException,
+    CoolQClientException,
     CoolQDisconnectedException,
     CoolQOfflineException,
 )
 from .MsgDecorator import QQMsgProcessor
-from .image_cache import ImageCacheIndex
 from .Utils import (
     MESSAGE_PART_VENDOR_KEY,
     QQ_STICKER_VENDOR_KEY,
@@ -52,7 +55,6 @@ from .Utils import (
     SENT_TIME_VENDOR_KEY,
     TELEGRAM_STICKER_VENDOR_KEY,
     load_qq_face_map,
-    qq_face_names,
     async_send_messages_to_master,
     coolq_text_encode,
     download_file_with_limit,
@@ -61,7 +63,6 @@ from .Utils import (
     image_cq_codes_to_placeholder,
     process_quote_text,
     qq_emoji_list,
-    set_image_cache,
     set_rkey_fetcher,
     set_source_time,
     strf_time,
@@ -76,6 +77,11 @@ logging.getLogger("aiocqhttp").setLevel(logging.WARNING)
 UNSUPPORTED_NOTICE = "[暂不支持该消息类型，请用手机QQ查看]"
 
 BEIJING_TIME = timezone(timedelta(hours=8))
+
+# Seconds that the start of EFB waits for a QQ client that is still starting.
+START_WAIT = 90
+# Seconds between two looks at a QQ client that is not logged in.
+LOGIN_LOOK_INTERVAL = 5
 
 
 class GoCQHttp(BaseClient):
@@ -95,8 +101,6 @@ class GoCQHttp(BaseClient):
     :attr group_list: List of groups
     :attr group_dict: mapping from group id to group info
     :attr group_member_dict: mapping from group id to a dict ["members, "time]
-    :attr group_member_info_dict: UNUSED
-    :attr discuss_list: List of discusses group
     :attr extra_group_list: List of extra groups
     """
 
@@ -115,8 +119,6 @@ class GoCQHttp(BaseClient):
     group_list: List[Dict] = []
     group_dict: Dict[int, dict] = {}
     group_member_dict: Dict[int, Dict[str, Any]] = {}
-    group_member_info_dict: Dict[Tuple[int, int], dict] = {}
-    discuss_list: List[Dict] = []
     extra_group_list: List[Dict] = []
     repeat_counter = 0
     update_repeat_counter = 0
@@ -151,25 +153,21 @@ class GoCQHttp(BaseClient):
         self.channel = channel
         self.chat_manager = ChatManager(channel)
 
-        # Content-MD5 index of local QQ image files; the first build runs in a daemon thread.
-        self.image_cache: Optional[ImageCacheIndex] = None
-        try:
-            cache_dir = get_data_path(self.channel.channel_id) / "image_cache"
-            self.image_cache = ImageCacheIndex(cache_dir / "index.sqlite3")
-            if self.image_cache.has_roots():
-                self.image_cache.start()
-                set_image_cache(self.image_cache)
-        except Exception:
-            self.logger.exception("Local image cache index could not be started")
-            self.image_cache = None
-
         self.is_connected = False
         self.is_logged_in = False
+        # Where the QQ client saves the picture of the code to scan while its login waits for that.
+        self.qrcode_path = self.client_config.get("qrcode_path")
+        # The code shown last, and the UID of the message that shows it.
+        self._shown_code = b""
+        self._code_uid = None
+        # When QQ was last logged in or waiting for a scan, or else the start of EFB.
+        self._last_seen = time.monotonic()
         self._friend_list_loaded = False
         self._group_list_loaded = False
         self.msg_decorator = QQMsgProcessor(instance=self)
         self._qq_face_map: Optional[Dict[int, Dict[str, str]]] = None
         self._message_tasks: set[asyncio.Task] = set()
+        self._file_tasks: dict[str, asyncio.Task] = {}
         # The latest messages sent from here that the QQ client has not reported yet:
         # the UID of the chat, and the ID of the message, which is None if the call failed.
         self._sends: deque[tuple[str, Future]] = deque(maxlen=100)
@@ -255,7 +253,6 @@ class GoCQHttp(BaseClient):
             + `face`: Set `main_text` to the corresponding emoji; a big face (`type=sticker`) becomes a picture.
                     A small face that has a Telegram custom emoji gets that sticker's own emoji as `main_text`
                     and its range goes to `emoji_list`
-            + `sface`: Set `main_text` to ❓
             + `at`: get the card name of the user in the group, and set `main_text` to `@card_name`
                     Store the dict ((startPosition, endPosition), chat) to `at_list`
             + `reply`: Set `main_text` with the customized information
@@ -282,12 +279,8 @@ class GoCQHttp(BaseClient):
                     if sticker:
                         main_text = sticker["emoji"]
                         emoji_list.append((0, len(main_text), sticker["custom_emoji_id"]))
-                    elif qq_face in qq_emoji_list:
-                        main_text = qq_emoji_list[qq_face]
                     else:
-                        main_text = qq_face_names.get(qq_face, "\u2753")  # ❓
-            elif msg_type == "sface":
-                main_text = "\u2753"  # ❓
+                        main_text = qq_emoji_list.get(qq_face, "\u2753")  # ❓
             elif msg_type == "at":
                 # todo Recheck if bug exists
                 g_id = context["group_id"]
@@ -477,7 +470,8 @@ class GoCQHttp(BaseClient):
                     return
 
                 coolq_msg_id = context["message_id"]
-                if self.auto_mark_as_read:
+                # The client marks group messages as read itself, when they arrive.
+                if self.auto_mark_as_read and context["message_type"] == "private":
                     asyncio.create_task(self._mark_msg_as_read(coolq_msg_id))
 
                 # Check if this is a self-sent message
@@ -527,10 +521,8 @@ class GoCQHttp(BaseClient):
                             else:
                                 context["alias"] = user["remark"]
                             author = await self.chat_manager.build_or_get_efb_member(chat, context)
-                    elif context["message_type"] == "private":
-                        author = chat.other
                     else:
-                        author = await self.chat_manager.build_or_get_efb_member(chat, context)
+                        author = chat.other
                 else:  # anonymous user in group
                     author = self.chat_manager.build_efb_chat_as_anonymous_user(chat, context)
 
@@ -561,10 +553,6 @@ class GoCQHttp(BaseClient):
                     if answered:
                         efb_msg.vendor_specific[REPLY_TO_VENDOR_KEY] = f"{chat.uid.split('_')[-1]}_{answered}"
                     # if qq_uid != '80000000':
-
-                    # Append discuss group into group list
-                    if context["message_type"] == "discuss" and efb_msg.chat not in self.discuss_list:
-                        self.discuss_list.append(efb_msg.chat)
 
                     efb_msg.deliver_to = coordinator.master
                     await async_send_messages_to_master(efb_msg)
@@ -737,7 +725,7 @@ class GoCQHttp(BaseClient):
                 else:
                     author = await self.chat_manager.build_or_get_efb_member(chat, context)
                 msg = Message(
-                    uid="__offline_file__.%s" % int(time.time()),
+                    uid=f"{context['uid']}_0",
                     type=MsgType.Text,
                     chat=chat,
                     author=author,
@@ -764,7 +752,7 @@ class GoCQHttp(BaseClient):
                 }
                 await self.async_download_file(**param_dict)
 
-            asyncio.create_task(_handle_offline_file_upload_msg())
+            await self._handle_file_notice(context, _handle_offline_file_upload_msg)
 
         @self.coolq_bot.on_notice("group_upload")
         async def handle_group_file_upload_msg(context: Event):
@@ -786,7 +774,7 @@ class GoCQHttp(BaseClient):
                 text = "{member_card}({context[user_id]}) uploaded a file to group({group_name})\n"
                 text = text.format(member_card=group_card, context=context, group_name=group_name) + file_info_msg
                 context["message"] = text
-                await self.send_efb_group_notice(context)
+                await self.send_efb_group_notice(context, uid=f"{context['uid']}_0")
 
                 # Size check gate
                 size = context.get("file", {}).get("size")
@@ -803,7 +791,7 @@ class GoCQHttp(BaseClient):
                     except Exception:
                         # Fallback: cannot obtain URL
                         context["message"] = "[File exceeds size limit and download URL cannot be retrieved]"
-                        await self.send_efb_group_notice(context)
+                        await self.send_efb_group_notice(context, uid=f"{context['uid']}_1")
                         return
 
                     await self._send_placeholder_file_message(
@@ -823,7 +811,7 @@ class GoCQHttp(BaseClient):
                 }
                 await self.async_download_group_file(**param_dict)
 
-            asyncio.create_task(_handle_group_file_upload_msg())
+            await self._handle_file_notice(context, _handle_group_file_upload_msg)
 
         @self.coolq_bot.on_notice("friend_add")
         async def handle_friend_add_msg(context: Event):
@@ -905,34 +893,23 @@ class GoCQHttp(BaseClient):
             """
 
             self.logger.debug(repr(context))
-            group_info = await self.get_group_info(context["group_id"])
+            group_id = context["group_id"]
+            group_info = await self.get_group_info(group_id)
+            group_name = group_id if group_info is None else group_info["group_name"]
             context["uid_prefix"] = "group_request"
-            context["group_name"] = "[Request]" + group_info["group_name"]
-            group_name = group_id = context["group_id"]
+            context["group_name"] = f"[Request]{group_name}"
             context["group_id"] = str(group_id) + "_notification"
-            context["message_type"] = "group"
             context["event_description"] = "\u2139 New Group Join Request"
-            original_group = await self.get_group_info(group_id, False)
-            if original_group is not None and "group_name" in original_group:
-                group_name = original_group["group_name"]
             msg = Message()
             msg.uid = "group" + "_" + context["group_id"]
             msg.author = (self.chat_manager.build_efb_chat_as_system_user(context)).other
             msg.chat = await self.chat_manager.build_efb_chat_as_group(context)
             msg.deliver_to = coordinator.master
             msg.type = MsgType.Text
-            name = ""
-            if not await self.get_friend_remark(context["user_id"]):
-                name = "{}({})[{}] ".format(
-                    (await self.get_stranger_info(context["user_id"]))["nickname"],
-                    await self.get_friend_remark(context["user_id"]),
-                    context["user_id"],
-                )
-            else:
-                name = "{}[{}] ".format(
-                    (await self.get_stranger_info(context["user_id"]))["nickname"],
-                    context["user_id"],
-                )
+            user = await self.get_user_info(context["user_id"])
+            # Someone without a remark has the nickname in its place.
+            remark = "" if user["remark"] == user["nickname"] else f"({user['remark']})"
+            name = f"{user['nickname']}{remark}[{context['user_id']}] "
             msg.text = "{} wants to join the group {}({}). \nHere is the comment: {}".format(
                 name, group_name, group_id, context["comment"]
             )
@@ -965,7 +942,12 @@ class GoCQHttp(BaseClient):
             self.coolq_bot.on("message_sent")(handle_msg)
             self.logger.info("Registered message_sent handler conditionally")
 
+        # The master channel asks for the chats once, at its start, so a client that is still starting is
+        # waited for. One that needs a scan or does not come must not keep the other channels from starting.
         asyncio.run(self.check_status_periodically(run_once=True))
+        while not self.is_logged_in and not self._login_code() and time.monotonic() - self._last_seen < START_WAIT:
+            time.sleep(LOGIN_LOOK_INTERVAL)
+            asyncio.run(self.check_status_periodically(run_once=True))
 
     def run_instance(self, host: str, port: int, debug: bool = False):
         """
@@ -1043,6 +1025,45 @@ class GoCQHttp(BaseClient):
         if exit_event.is_set():
             await asyncio.Event().wait()
 
+    async def _handle_file_notice(self, context, handle):
+        """
+        Handle the notice of a file with `handle`, and return only when that is done:
+        the QQ client posts a notice again until it is answered.
+
+        The uid of the messages comes from the notice, so that the master recognizes
+        them if they were delivered before. The client stops waiting for the answer
+        after some time, so a notice that comes again does not start a second download.
+
+        What was fetched of the file is deleted once the notice is handled, but not while EFB exits:
+        the notice then comes again, and the next run goes on where this one stopped.
+        """
+        from ehforwarderbot.__main__ import exit_event
+
+        notice = json.dumps(context, sort_keys=True)
+        uid = context["uid"] = f"{context['user_id']}_{uuid.uuid5(uuid.NAMESPACE_OID, notice)}"
+
+        async def _handle_logged():
+            try:
+                await handle()
+            except Exception:
+                self.logger.exception("Failed to handle file notice %s", uid)
+                del self._file_tasks[uid]
+            else:
+                # Remembered for a while, as the client may be about to post the notice again.
+                asyncio.get_running_loop().call_later(3600, self._file_tasks.pop, uid)
+            if not exit_event.is_set():
+                self._file_part(uid).unlink(missing_ok=True)
+
+        if uid not in self._file_tasks:
+            self._file_tasks[uid] = asyncio.create_task(_handle_logged())
+        # A client that disconnects ends this request, but not the task.
+        await asyncio.shield(self._file_tasks[uid])
+        await self._hold_request_on_exit()
+
+    def _file_part(self, uid: str) -> Path:
+        """Where the file of the notice `uid` is fetched to."""
+        return get_data_path(self.channel.channel_id) / f"{uid}.part"
+
     def relogin(self):
         raise NotImplementedError
 
@@ -1073,13 +1094,12 @@ class GoCQHttp(BaseClient):
             return {"status": 1}
 
     async def get_groups(self) -> List:
-        # todo Add support for discuss group iteration
         await self.update_group_list()  # Force update group list
         res = self.group_list
         # res = self.coolq_bot.get_group_list()
         groups = []
         for i in range(len(res)):
-            context = {"message_type": "group", "group_id": res[i]["group_id"]}
+            context = {"group_id": res[i]["group_id"]}
             efb_chat = await self.chat_manager.build_efb_chat_as_group(context)
             groups.append(efb_chat)
         for i in range(len(self.extra_group_list)):
@@ -1090,13 +1110,10 @@ class GoCQHttp(BaseClient):
                     break
             if does_exist:
                 continue
-            context = {
-                "message_type": "group",
-                "group_id": self.extra_group_list[i]["group_id"],
-            }
+            context = {"group_id": self.extra_group_list[i]["group_id"]}
             efb_chat = await self.chat_manager.build_efb_chat_as_group(context)
             groups.append(efb_chat)
-        return groups + self.discuss_list
+        return groups
 
     async def get_friends(self) -> List:
         """
@@ -1423,15 +1440,12 @@ class GoCQHttp(BaseClient):
         except NetworkError as e:
             raise CoolQDisconnectedException(("Unable to connect to CoolQ Client!" "Error Message:\n{}").format(str(e)))
         except aiocqhttp.Error as ex:
-            api_ex = CoolQAPIFailureException(
+            raise CoolQAPIFailureException(
                 "CoolQ HTTP API encountered an error!\nStatus Code:{} Return Code:{}".format(
                     ex.status_code if hasattr(ex, "status_code") else "Unknown",
                     ex.retcode if hasattr(ex, "retcode") else "Unknown",
                 )
             )
-            api_ex.status_code = ex.status_code if hasattr(ex, "status_code") else None
-            api_ex.retcode = ex.retcode if hasattr(ex, "retcode") else None
-            raise api_ex
         else:
             return res
 
@@ -1459,7 +1473,7 @@ class GoCQHttp(BaseClient):
                 elapsed = time.monotonic() - started_at
                 if elapsed >= 1:
                     self.logger.debug("CoolQ API %s took %.2fs", func_name, elapsed)
-        elif self.repeat_counter < 3:
+        elif self._alert_due():
             self.deliver_alert_to_master(("Your status is offline.\n" "You may try login with /0_login"))
             self.repeat_counter += 1
 
@@ -1470,15 +1484,59 @@ class GoCQHttp(BaseClient):
         except Exception as e:
             self.logger.warning(f"Failed to mark message {message_id} as read: {e}")
 
+    def _login_code(self) -> bytes:
+        """Return the picture of the code that the QQ client wants scanned, empty if there is none."""
+        try:
+            return Path(self.qrcode_path).read_bytes() if self.qrcode_path else b""
+        except OSError:
+            return b""
+
+    async def _show_login_code(self):
+        """Send the code to scan to the user. A new code replaces the picture in the same message."""
+        code = self._login_code()
+        if not code:
+            return
+        self._last_seen = time.monotonic()
+        if code == self._shown_code:
+            return
+        image = Image.open(BytesIO(code))
+        # The client saves one pixel per module, which is too small to scan.
+        scale = max(1, 500 // image.width)
+        file = tempfile.NamedTemporaryFile(suffix=".png")  # noqa: SIM115 - closed once the message is sent
+        image.resize((image.width * scale, image.height * scale), Image.NEAREST).save(file, "PNG")
+        file.seek(0)
+        msg = self._make_msg_to_master(
+            {
+                "message": "QQ is logged out. Scan this code with QQ on your phone to log in.",
+                "uid_prefix": "alert",
+                "event_description": "CoolQ Alert",
+            }
+        )
+        msg.type, msg.file, msg.path, msg.mime = MsgType.Image, file, file.name, "image/png"
+        if self._code_uid:
+            msg.uid, msg.edit, msg.edit_media = self._code_uid, True, True
+        await async_send_messages_to_master(msg)
+        self._shown_code, self._code_uid = code, msg.uid
+
+    def _alert_due(self, asked: bool = False) -> bool:
+        """
+        Whether to tell the user now that QQ is away: after five minutes, as the client may only
+        be starting, then every hour, at most three times. If the user `asked`, that is not waited
+        for. A code that waits for a scan tells enough by itself.
+        """
+        if self._login_code() or not getattr(coordinator, "master", None) or self.repeat_counter >= 3:
+            return False
+        return asked or time.monotonic() - self._last_seen >= 300 + 3600 * self.repeat_counter
+
     async def check_status_periodically(self, run_once: bool = False):
-        interval = 300
+        away = not self.is_logged_in
         while True:
             self.logger.debug("Start checking status...")
             flag = True
             try:
                 flag = await self.check_running_status()
             except CoolQDisconnectedException as e:
-                if self.repeat_counter < 3:
+                if self._alert_due(run_once):
                     self.deliver_alert_to_master(
                         (
                             "We're unable to communicate with CoolQ Client.\n"
@@ -1489,9 +1547,8 @@ class GoCQHttp(BaseClient):
                     self.repeat_counter += 1
                 self.is_connected = False
                 self.is_logged_in = False
-                interval = 3600
             except (CoolQOfflineException, CoolQAPIFailureException):
-                if self.repeat_counter < 3:
+                if self._alert_due(run_once):
                     self.deliver_alert_to_master(
                         (
                             "CoolQ is running in abnormal status.\n"
@@ -1502,10 +1559,9 @@ class GoCQHttp(BaseClient):
                     self.repeat_counter += 1
                 self.is_connected = True
                 self.is_logged_in = False
-                interval = 3600
             else:
                 if not flag:
-                    if self.repeat_counter < 3:
+                    if self._alert_due(run_once):
                         self.deliver_alert_to_master(
                             (
                                 "We don't know why, but status check failed.\n"
@@ -1516,14 +1572,28 @@ class GoCQHttp(BaseClient):
                         self.repeat_counter += 1
                     self.is_connected = True
                     self.is_logged_in = False
-                    interval = 3600
                 else:
                     self.logger.debug("Status: OK")
                     self.is_connected = True
                     self.is_logged_in = True
-                    self.repeat_counter = 0
+                    self._last_seen = time.monotonic()
             if run_once:
                 return
+            interval = 300 if self.is_logged_in else LOGIN_LOOK_INTERVAL
+            try:
+                if not self.is_logged_in:
+                    away = True
+                    await self._show_login_code()
+                else:
+                    if self._code_uid or self.repeat_counter:
+                        await asyncio.to_thread(self.deliver_alert_to_master, "QQ is back online.")
+                        self._shown_code, self._code_uid, self.repeat_counter = b"", None, 0
+                    if away:
+                        await self.update_contacts_periodically(run_once=True)
+                        away = False
+            except Exception:
+                self.logger.exception("Failed to handle the login state of QQ")
+                interval = LOGIN_LOOK_INTERVAL
             await asyncio.sleep(interval)
 
     def deliver_alert_to_master(self, message: str):
@@ -1595,11 +1665,9 @@ class GoCQHttp(BaseClient):
                 try:
                     await self.update_friend_list()
                     await self.update_group_list()
-                except CoolQAPIFailureException as ex:
-                    if (ex.status_code) == 200 and (ex.retcode) == 104 and self.update_repeat_counter < 3:
-                        self.send_cookie_expired_alarm()
+                except CoolQClientException as ex:
                     if self.update_repeat_counter < 3:
-                        self.deliver_alert_to_master(("Errors occurred when updating contacts: ") + (ex.message))
+                        self.deliver_alert_to_master(f"Errors occurred when updating contacts: {ex}")
                         self.update_repeat_counter += 1
                 else:
                     self.update_repeat_counter = 0
@@ -1615,13 +1683,12 @@ class GoCQHttp(BaseClient):
             return None  # I don't think you have such a friend
         return self.friend_dict[uid]["remark"]
 
-    async def send_efb_group_notice(self, context):
+    async def send_efb_group_notice(self, context, uid=None):
         """
         Send a message to the group specified in `context`.
         The message will be sent as a system message for `author`.
         """
 
-        context["message_type"] = "group"
         self.logger.debug(repr(context))
         chat = await self.chat_manager.build_efb_chat_as_group(context)
         try:
@@ -1630,7 +1697,7 @@ class GoCQHttp(BaseClient):
             author = chat.add_system_member()
         event_description = context.get("event_description", "")
         msg = Message(
-            uid="__group_notice__.%s" % int(time.time()),
+            uid=uid or "__group_notice__.%s" % int(time.time()),
             type=MsgType.Text,
             chat=chat,
             author=author,
@@ -1697,18 +1764,6 @@ class GoCQHttp(BaseClient):
 
     async def recall_message(self, message_id):
         await self.coolq_api_query("delete_msg", message_id=message_id)
-
-    def send_cookie_expired_alarm(self):
-        self.deliver_alert_to_master(
-            (
-                "Your cookie of CoolQ Client seems to be expired. "
-                "Although it will not affect the normal functioning of sending/receiving "
-                "messages, however, you may encounter issues like failing to retrieve "
-                "friend list. Please consult "
-                "https://github.com/milkice233/efb-qq-slave/wiki/Workaround-for-expired"
-                "-cookies-of-CoolQ for solutions."
-            )
-        )
 
     def process_friend_request(self, result, flag):
         res = result == "accept"
@@ -1780,7 +1835,7 @@ class GoCQHttp(BaseClient):
             efb_msg.author = efb_msg.chat.self
         else:
             efb_msg.author = await self.chat_manager.build_or_get_efb_member(efb_msg.chat, context)
-        efb_msg.uid = str(context.get("user_id", "")) + "_" + str(uuid.uuid4()) + "_1"
+        efb_msg.uid = f"{context['uid']}_1"
         efb_msg.deliver_to = coordinator.master
         set_source_time(efb_msg, context)
         await async_send_messages_to_master(efb_msg)
@@ -1788,7 +1843,12 @@ class GoCQHttp(BaseClient):
     async def async_download_file(self, context, download_url):
         try:
             # Defensive limit in case upstream metadata was wrong
-            res = await download_file_with_limit(download_url, max_bytes=self.file_size_limit_bytes)
+            res = await download_file_with_limit(
+                download_url,
+                max_bytes=self.file_size_limit_bytes,
+                part=self._file_part(context["uid"]),
+                size=context["file"]["size"],
+            )
         except DownloadTooLargeError:
             await self._send_placeholder_file_message(
                 context=context,
@@ -1811,9 +1871,8 @@ class GoCQHttp(BaseClient):
         if res is None:
             return
         data = {"file": res, "filename": context["file"]["name"]}
-        context["message_type"] = "group"
         efb_msg = await self.msg_decorator.qq_file_after_wrapper(data)
-        efb_msg.uid = str(context["user_id"]) + "_" + str(uuid.uuid4()) + "_" + str(1)
+        efb_msg.uid = f"{context['uid']}_1"
         efb_msg.text = "Sent a file\n{}".format(context["file"]["name"])
         if context["uid_prefix"] == "offline_file":
             efb_msg.chat = await self.chat_manager.build_efb_chat_as_private(context)
@@ -1828,8 +1887,15 @@ class GoCQHttp(BaseClient):
         await async_send_messages_to_master(efb_msg)
 
     async def async_download_group_file(self, context, group_id, file_id, busid):
-        file = await self.coolq_api_query("get_group_file_url", group_id=group_id, file_id=file_id, busid=busid)
-        download_url = file["url"]
+        try:
+            file = await self.coolq_api_query("get_group_file_url", group_id=group_id, file_id=file_id, busid=busid)
+            download_url = file["url"]
+        except Exception as e:
+            # QQ can refuse a new link to an older file. The one in the notice may still work.
+            download_url = context["file"].get("url")
+            if not download_url:
+                raise
+            self.logger.warning("No new link to the file of notice %s, trying the one in it: %r", context["uid"], e)
         await self.async_download_file(context, download_url)
 
     def get_chat_picture(self, chat: "Chat") -> BinaryIO:
@@ -1872,12 +1938,8 @@ class GoCQHttp(BaseClient):
             return asyncio.run(self.chat_manager.build_efb_chat_as_private(context))
         elif chat_type[0] == "group":
             group_id = int(chat_type[1])
-            context = {"message_type": "group", "group_id": group_id}
+            context = {"group_id": group_id}
             return asyncio.run(self.chat_manager.build_efb_chat_as_group(context, update_member=True))
-        elif chat_type[0] == "discuss":
-            discuss_id = int(chat_type[1])
-            context = {"message_type": "discuss", "discuss_id": discuss_id}
-            return asyncio.run(self.chat_manager.build_efb_chat_as_group(context))
         raise EFBChatNotFound()
 
     async def check_self_update(self, run_once: bool = False):
