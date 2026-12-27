@@ -418,6 +418,13 @@ class DownloadTooLargeError(Exception):
 # This goes to the log, so never the whole address, which can have a key in it.
 download_error: ContextVar[str] = ContextVar("download_error", default="no picture or video at the address")
 
+
+def failure_reason(error: str, url: str) -> str:
+    """The error and the host of a failed download, without the parameters of its address, which can be keys. The QQ
+    client has given addresses without a path: there they are part of the host, and httpx's error can quote them."""
+    return re.sub(r"[?&][^\s'\"]*", "", f"{error} at {urllib.parse.urlparse(url).hostname}")
+
+
 # What Chrome on an Android phone sends with every web request. The "Not)A;Brand" part and the order of the three names
 # go with the version: Chromium computes them from it (GenerateBrandVersionList in user_agent_utils.cc).
 BROWSER_HEADERS = {
@@ -653,7 +660,7 @@ async def async_get_file_with_limit(
                 temp_file.seek(0)
         temp_file.downloaded_url = url
     except httpx.HTTPStatusError as e:
-        download_error.set(f"HTTP {e.response.status_code} at {urllib.parse.urlparse(url).hostname}")
+        download_error.set(failure_reason(f"HTTP {e.response.status_code}", url))
         if _single or (e.response.status_code == 404 and retry_url == url):
             # A missing file stays missing; with no other URL to try, retrying only repeats the 404.
             temp_file.close()
@@ -700,7 +707,7 @@ async def async_get_file_with_limit(
             _normalize=_normalize and retry_url == url,
         )
     except Exception as e:
-        download_error.set(f"{e!r} at {urllib.parse.urlparse(url).hostname}")
+        download_error.set(failure_reason(repr(e), url))
         if _single:
             temp_file.close()
             raise

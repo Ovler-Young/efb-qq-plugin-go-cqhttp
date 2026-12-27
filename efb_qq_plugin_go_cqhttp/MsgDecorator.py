@@ -30,6 +30,7 @@ from .Utils import (
     download_voice,
     download_file_with_limit,
     DownloadTooLargeError,
+    failure_reason,
     md5_of_file,
     qq_emoji_list,
     retry_image_by_md5,
@@ -320,8 +321,8 @@ class QQMsgProcessor:
         try:
             efb_msg = None if saved else await asyncio.wait_for(self._qq_picture(url, emoji_id, chat), limit)
         except asyncio.TimeoutError:
-            host = urlparse(url).hostname
-            self.logger.error("Market face download failed: not in %s seconds at %s, File: %s", limit, host, emoji_id)
+            reason = failure_reason(f"not in {limit} seconds", url)
+            self.logger.error("Market face download failed: %s, File: %s", reason, emoji_id)
             efb_msg = None
         if efb_msg:
             efb_msg.vendor_specific[QQ_STICKER_VENDOR_KEY] = True
@@ -372,9 +373,8 @@ class QQMsgProcessor:
             if mime == "application/json" or mime.startswith("text/"):  # what QQ answers when it refuses a download
                 raise ValueError(f"the address answered with {mime}")
         except Exception as e:
-            self.logger.warning(
-                "Voice download failed: %r at %s, File: %s", e, urlparse(url).hostname, data.get("file", "N/A")
-            )
+            reason = failure_reason(repr(e), url)
+            self.logger.warning("Voice download failed: %s, File: %s", reason, data.get("file", "N/A"))
             return [no_sound]
         return [Message(type=MsgType.Audio, file=file, path=file.name, mime=mime)]
 
