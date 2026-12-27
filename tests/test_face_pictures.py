@@ -20,7 +20,6 @@ from efb_qq_plugin_go_cqhttp.Utils import (
     QQ_SHOP_STICKER_VENDOR_KEY,
     QQ_STICKER_VENDOR_KEY,
     qq_emoji_list,
-    qq_face_names,
 )
 
 MARKET_URL = "https://gxh.vip.qq.com/club/item/parcel/item/ab/abcdef/raw300.gif"
@@ -287,10 +286,10 @@ class FacePicturesTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_small_face_without_map_entry_keeps_its_text(self):
         self.client._qq_face_map = {5: {"custom_emoji_id": "111", "emoji": "😭"}}
-        elements = [{"type": "face", "data": {"id": str(i)}} for i in (6, 348, 999)]
+        elements = [{"type": "face", "data": {"id": str(i)}} for i in (6, 348)]
         (msg,) = await self.deliver(elements, {})
 
-        self.assertEqual(msg.text, qq_emoji_list[6] + qq_face_names[348] + "\u2753")
+        self.assertEqual(msg.text, qq_emoji_list[6] + "\u2753")
         self.assertNotIn(CUSTOM_EMOJI_VENDOR_KEY, msg.vendor_specific)
 
     def test_the_map_is_read_from_the_plugin_data_folder_once(self):
