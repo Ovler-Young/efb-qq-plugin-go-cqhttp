@@ -7,7 +7,6 @@ import re
 import subprocess
 import sys
 import tempfile
-import time
 import urllib.parse
 from collections.abc import Awaitable, Callable
 from contextvars import ContextVar
@@ -492,14 +491,10 @@ def image_cq_codes_to_placeholder(text: str) -> str:
 
 
 # Fresh rkeys from the QQ client's /get_rkey, by rkey type (20 for group images, 10 for private ones).
-# The client caches its own keys and hands each out until 5 minutes before it expires, so keeping a key
-# here for at most 5 minutes means it is never used after it has expired.
+# The client keeps the keys itself and fetches new ones 5 minutes before they expire.
 _RKEY_TYPES = {1407: 20, 1406: 10}
-_RKEY_MAX_AGE = 5 * 60
 _RKEY_FETCH_TIMEOUT = 10.0
 _rkey_fetcher: Optional[Callable[[], Awaitable[Any]]] = None
-_rkey_cache: dict[int, tuple[str, float]] = {}
-_rkey_fetch_lock: Optional[asyncio.Lock] = None
 
 
 def set_rkey_fetcher(fetcher: Optional[Callable[[], Awaitable[Any]]]) -> None:
@@ -508,56 +503,17 @@ def set_rkey_fetcher(fetcher: Optional[Callable[[], Awaitable[Any]]]) -> None:
     _rkey_fetcher = fetcher
 
 
-def _rkey_records(payload: Any) -> dict[int, str]:
-    """Read {type: rkey} from /get_rkey's envelope, its data list, or a bare list."""
-    if isinstance(payload, dict):
-        payload = payload.get("data")
-    if isinstance(payload, dict):
-        payload = [payload]
-    if not isinstance(payload, (list, tuple)):
-        return {}
-    records: dict[int, str] = {}
-    for record in payload:
-        if not isinstance(record, dict):
-            continue
-        try:
-            key_type = int(record.get("type"))
-        except (TypeError, ValueError):
-            continue
-        rkey = record.get("rkey")
-        if rkey:
-            records[key_type] = str(rkey)
-    return records
-
-
-async def get_fresh_rkey(appid: Optional[int], max_age: float = _RKEY_MAX_AGE) -> Optional[str]:
-    """Return a cached rkey of the type <appid> uses, fetching both types at most once per max_age."""
-    global _rkey_fetch_lock
+async def get_fresh_rkey(appid: Optional[int]) -> Optional[str]:
+    """Return the QQ client's current rkey of the type <appid> uses."""
     key_type = _RKEY_TYPES.get(appid)  # type: ignore[arg-type]
-    if key_type is None:
+    if key_type is None or _rkey_fetcher is None:
         return None
-    cached = _rkey_cache.get(key_type)
-    if cached and time.monotonic() - cached[1] < max_age:
-        return cached[0]
-    fetcher = _rkey_fetcher
-    if fetcher is None:
+    try:
+        records = await asyncio.wait_for(_rkey_fetcher(), timeout=_RKEY_FETCH_TIMEOUT)
+        return next((record["rkey"] for record in records if record["type"] == key_type), None)
+    except Exception as e:
+        logger.warning("Could not fetch a fresh rkey: %s", e)
         return None
-    if _rkey_fetch_lock is None:
-        _rkey_fetch_lock = asyncio.Lock()
-    async with _rkey_fetch_lock:
-        cached = _rkey_cache.get(key_type)
-        if cached and time.monotonic() - cached[1] < max_age:
-            return cached[0]
-        try:
-            payload = await asyncio.wait_for(fetcher(), timeout=_RKEY_FETCH_TIMEOUT)
-        except Exception as e:
-            logger.warning("Could not fetch a fresh rkey: %s", e)
-            return None
-        records = _rkey_records(payload)
-        stamp = time.monotonic()
-        for record_type, rkey in records.items():
-            _rkey_cache[record_type] = (rkey, stamp)
-        return records.get(key_type)
 
 
 def _appid_of(url: str) -> Optional[int]:
