@@ -189,6 +189,7 @@ class ZonePostTest(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(await self.delivered(Mirror(lambda post=stored: post)), from_page)
                 self.assertNotIn("example.com", self.hosts)
                 self.assertNotIn(LOGIN["Authorization"], str(logs.output))
+                self.assertNotIn("https://", str(logs.output))
 
     async def test_a_post_read_from_its_page_is_kept_and_a_store_that_fails_changes_nothing(self):
         released = threading.Event()

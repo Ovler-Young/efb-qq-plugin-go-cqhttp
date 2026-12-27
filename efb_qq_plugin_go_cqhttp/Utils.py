@@ -414,7 +414,8 @@ class DownloadTooLargeError(Exception):
     """Raised when a download exceeds the configured size limit."""
 
 
-# Why the last download of the running task failed. The message wrappers only tell that it did.
+# Why the last download of the running task failed, and at which host. The message wrappers only tell that it did.
+# This goes to the log, so never the whole address, which can have a key in it.
 download_error: ContextVar[str] = ContextVar("download_error", default="no picture or video at the address")
 
 # What Chrome on an Android phone sends with every web request. The "Not)A;Brand" part and the order of the three names
@@ -600,9 +601,13 @@ async def async_get_file_with_limit(
         else:
             url = normalized_url
 
-    temp_file = open(part, "ab+") if part else tempfile.NamedTemporaryFile()  # noqa: ASYNC230, SIM115 - returned open
+    try:
+        temp_file = open(part, "ab+") if part else tempfile.NamedTemporaryFile()  # noqa: ASYNC230, SIM115 - returned
+    except OSError as e:  # a full disk, for example
+        download_error.set(repr(e))
+        raise
     if errcount > 2:
-        logger.error(f"Max retries exceeded for {without_rkey(url)}")
+        logger.debug(f"Max retries exceeded for {without_rkey(url)}")
         temp_file.close()
         raise httpx.HTTPError("Max retries exceeded")
     kept = temp_file.seek(0, 2)
@@ -648,7 +653,7 @@ async def async_get_file_with_limit(
                 temp_file.seek(0)
         temp_file.downloaded_url = url
     except httpx.HTTPStatusError as e:
-        download_error.set(f"HTTP {e.response.status_code}")
+        download_error.set(f"HTTP {e.response.status_code} at {urllib.parse.urlparse(url).hostname}")
         if _single or (e.response.status_code == 404 and retry_url == url):
             # A missing file stays missing; with no other URL to try, retrying only repeats the 404.
             temp_file.close()
@@ -678,7 +683,7 @@ async def async_get_file_with_limit(
                 except DownloadTooLargeError:
                     raise
                 except Exception as retry_error:
-                    logger.error(
+                    logger.debug(
                         f"Failed to download image with a fresh rkey or the fileid's appid: {without_rkey(retry_error)}"
                     )
         if e.response.status_code == 302 and "/club/item/parcel/item/" in url:
@@ -695,11 +700,11 @@ async def async_get_file_with_limit(
             _normalize=_normalize and retry_url == url,
         )
     except Exception as e:
-        download_error.set(repr(e))
+        download_error.set(f"{e!r} at {urllib.parse.urlparse(url).hostname}")
         if _single:
             temp_file.close()
             raise
-        logger.error(f"Unexpected error for {without_rkey(url)}: {without_rkey(e)}")
+        logger.debug(f"Unexpected error for {without_rkey(url)}: {without_rkey(e)}")
         temp_file.close()
         # Retry with incremented error count
         temp_file = await async_get_file_with_limit(
@@ -791,10 +796,7 @@ async def cq_get_image(image_link: str, max_bytes: Optional[int] = None) -> Opti
     except DownloadTooLargeError:
         # Caller will handle over-limit by sending a placeholder message
         raise
-    except Exception as e:
-        logger.warning("File download failed.")
-        logger.warning(without_rkey(e))
-        logger.warning(f"URL: {without_rkey(image_link)}")
+    except Exception:  # noqa: BLE001 - download_error has the reason
         return None
 
 

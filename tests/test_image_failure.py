@@ -1,6 +1,7 @@
 import unittest
 from unittest.mock import patch
 
+import httpx
 from ehforwarderbot import MsgType
 
 from efb_qq_plugin_go_cqhttp.GoCQHttp import GoCQHttp
@@ -35,6 +36,33 @@ class ImageDownloadFailureTest(unittest.IsolatedAsyncioTestCase):
             (message,) = await self.processor.qq_video_wrapper({"file": "v", "url": "https://example.com/v"})
 
         self.assertEqual((message.type, message.text), (MsgType.Text, "[Video download failed]"))
+
+    async def test_the_log_has_one_line_with_the_reason_and_the_md5_but_not_the_address(self):
+        plugin = "efb_qq_plugin_go_cqhttp"
+        url = "https://multimedia.nt.qq.com.cn/download?appid=1407&fileid=abc&rkey=KEY"
+        for reason, outcome in (
+            ("HTTP 400", 400),
+            ("ReadTimeout('too slow')", httpx.ReadTimeout("too slow")),
+            ("EOFError('File downloaded is Empty')", 200),
+        ):
+
+            async def answer(_, request, outcome=outcome):
+                if request.url.host == "gchat.qpic.cn":  # the retry by MD5
+                    return httpx.Response(404)
+                if isinstance(outcome, Exception):
+                    raise outcome
+                return httpx.Response(outcome)
+
+            for kind in ("image", "video"):
+                with (
+                    self.subTest(reason, kind=kind),
+                    patch.object(httpx.AsyncHTTPTransport, "handle_async_request", answer),
+                    self.assertNoLogs(f"{plugin}.Utils", "ERROR"),
+                    self.assertLogs(f"{plugin}.MsgDecorator", "WARNING") as logs,
+                ):
+                    await getattr(self.processor, f"qq_{kind}_wrapper")({"file": MD5_FILE, "url": url})
+                line = f"{kind.title()} download failed: {reason} at multimedia.nt.qq.com.cn, File: {MD5_FILE}"
+                self.assertEqual([record.getMessage() for record in logs.records], [line])
 
     async def test_failure_without_file_field_sets_no_filename(self):
         message = await self.wrap({"url": "https://gchat.qpic.cn/gchatpic_new/1/1-1-ABC/0"})

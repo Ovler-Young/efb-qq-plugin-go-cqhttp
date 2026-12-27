@@ -153,8 +153,13 @@ class InterruptedFileTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_a_server_that_always_starts_over_and_cuts_is_given_up(self):
         self.reset(*[{"status": "200 OK", "cut": PIECE}] * 9)
-        await self.post()
+        with self.assertLogs("efb_qq_plugin_go_cqhttp", "ERROR") as logs:
+            await self.post()
         self.check([0, PIECE, PIECE], f"[File download failed]\n{self.host}/ftn_handler/new")
+        (line,) = logs.output
+        self.assertRegex(line, r"File download failed: RemoteProtocolError\(.*\) at 127\.0\.0\.1, Notice: ")
+        self.assertIn(line.split("Notice: ")[1], list(self.arrived)[1])
+        self.assertNotIn("ftn_handler", line)
 
     async def test_a_file_that_efb_could_not_hand_over_is_not_fetched_again(self):
         self.reset()
