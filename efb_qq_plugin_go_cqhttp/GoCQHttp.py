@@ -9,6 +9,7 @@ import uuid
 from collections import deque
 from concurrent.futures import Future
 from datetime import datetime, timedelta, timezone
+from io import BytesIO
 from pathlib import Path
 from typing import Any, BinaryIO, Dict, List, Optional, Tuple, Union
 
@@ -77,6 +78,11 @@ logging.getLogger("aiocqhttp").setLevel(logging.WARNING)
 UNSUPPORTED_NOTICE = "[暂不支持该消息类型，请用手机QQ查看]"
 
 BEIJING_TIME = timezone(timedelta(hours=8))
+
+# Seconds that the start of EFB waits for a QQ client that is still starting.
+START_WAIT = 90
+# Seconds between two looks at a QQ client that is not logged in.
+LOGIN_LOOK_INTERVAL = 5
 
 
 class GoCQHttp(BaseClient):
@@ -150,6 +156,13 @@ class GoCQHttp(BaseClient):
 
         self.is_connected = False
         self.is_logged_in = False
+        # Where the QQ client saves the picture of the code to scan while its login waits for that.
+        self.qrcode_path = self.client_config.get("qrcode_path")
+        # The code shown last, and the UID of the message that shows it.
+        self._shown_code = b""
+        self._code_uid = None
+        # When QQ was last logged in or waiting for a scan, or else the start of EFB.
+        self._last_seen = time.monotonic()
         self._friend_list_loaded = False
         self._group_list_loaded = False
         self.msg_decorator = QQMsgProcessor(instance=self)
@@ -932,7 +945,12 @@ class GoCQHttp(BaseClient):
             self.coolq_bot.on("message_sent")(handle_msg)
             self.logger.info("Registered message_sent handler conditionally")
 
+        # The master channel asks for the chats once, at its start, so a client that is still starting is
+        # waited for. One that needs a scan or does not come must not keep the other channels from starting.
         asyncio.run(self.check_status_periodically(run_once=True))
+        while not self.is_logged_in and not self._login_code() and time.monotonic() - self._last_seen < START_WAIT:
+            time.sleep(LOGIN_LOOK_INTERVAL)
+            asyncio.run(self.check_status_periodically(run_once=True))
 
     def run_instance(self, host: str, port: int, debug: bool = False):
         """
@@ -1458,7 +1476,7 @@ class GoCQHttp(BaseClient):
                 elapsed = time.monotonic() - started_at
                 if elapsed >= 1:
                     self.logger.debug("CoolQ API %s took %.2fs", func_name, elapsed)
-        elif self.repeat_counter < 3:
+        elif self._alert_due():
             self.deliver_alert_to_master(("Your status is offline.\n" "You may try login with /0_login"))
             self.repeat_counter += 1
 
@@ -1469,15 +1487,59 @@ class GoCQHttp(BaseClient):
         except Exception as e:
             self.logger.warning(f"Failed to mark message {message_id} as read: {e}")
 
+    def _login_code(self) -> bytes:
+        """Return the picture of the code that the QQ client wants scanned, empty if there is none."""
+        try:
+            return Path(self.qrcode_path).read_bytes() if self.qrcode_path else b""
+        except OSError:
+            return b""
+
+    async def _show_login_code(self):
+        """Send the code to scan to the user. A new code replaces the picture in the same message."""
+        code = self._login_code()
+        if not code:
+            return
+        self._last_seen = time.monotonic()
+        if code == self._shown_code:
+            return
+        image = Image.open(BytesIO(code))
+        # The client saves one pixel per module, which is too small to scan.
+        scale = max(1, 500 // image.width)
+        file = tempfile.NamedTemporaryFile(suffix=".png")  # noqa: SIM115 - closed once the message is sent
+        image.resize((image.width * scale, image.height * scale), Image.NEAREST).save(file, "PNG")
+        file.seek(0)
+        msg = self._make_msg_to_master(
+            {
+                "message": "QQ is logged out. Scan this code with QQ on your phone to log in.",
+                "uid_prefix": "alert",
+                "event_description": "CoolQ Alert",
+            }
+        )
+        msg.type, msg.file, msg.path, msg.mime = MsgType.Image, file, file.name, "image/png"
+        if self._code_uid:
+            msg.uid, msg.edit, msg.edit_media = self._code_uid, True, True
+        await async_send_messages_to_master(msg)
+        self._shown_code, self._code_uid = code, msg.uid
+
+    def _alert_due(self, asked: bool = False) -> bool:
+        """
+        Whether to tell the user now that QQ is away: after five minutes, as the client may only
+        be starting, then every hour, at most three times. If the user `asked`, that is not waited
+        for. A code that waits for a scan tells enough by itself.
+        """
+        if self._login_code() or not getattr(coordinator, "master", None) or self.repeat_counter >= 3:
+            return False
+        return asked or time.monotonic() - self._last_seen >= 300 + 3600 * self.repeat_counter
+
     async def check_status_periodically(self, run_once: bool = False):
-        interval = 300
+        away = not self.is_logged_in
         while True:
             self.logger.debug("Start checking status...")
             flag = True
             try:
                 flag = await self.check_running_status()
             except CoolQDisconnectedException as e:
-                if self.repeat_counter < 3:
+                if self._alert_due(run_once):
                     self.deliver_alert_to_master(
                         (
                             "We're unable to communicate with CoolQ Client.\n"
@@ -1488,9 +1550,8 @@ class GoCQHttp(BaseClient):
                     self.repeat_counter += 1
                 self.is_connected = False
                 self.is_logged_in = False
-                interval = 3600
             except (CoolQOfflineException, CoolQAPIFailureException):
-                if self.repeat_counter < 3:
+                if self._alert_due(run_once):
                     self.deliver_alert_to_master(
                         (
                             "CoolQ is running in abnormal status.\n"
@@ -1501,10 +1562,9 @@ class GoCQHttp(BaseClient):
                     self.repeat_counter += 1
                 self.is_connected = True
                 self.is_logged_in = False
-                interval = 3600
             else:
                 if not flag:
-                    if self.repeat_counter < 3:
+                    if self._alert_due(run_once):
                         self.deliver_alert_to_master(
                             (
                                 "We don't know why, but status check failed.\n"
@@ -1515,14 +1575,28 @@ class GoCQHttp(BaseClient):
                         self.repeat_counter += 1
                     self.is_connected = True
                     self.is_logged_in = False
-                    interval = 3600
                 else:
                     self.logger.debug("Status: OK")
                     self.is_connected = True
                     self.is_logged_in = True
-                    self.repeat_counter = 0
+                    self._last_seen = time.monotonic()
             if run_once:
                 return
+            interval = 300 if self.is_logged_in else LOGIN_LOOK_INTERVAL
+            try:
+                if not self.is_logged_in:
+                    away = True
+                    await self._show_login_code()
+                else:
+                    if self._code_uid or self.repeat_counter:
+                        await asyncio.to_thread(self.deliver_alert_to_master, "QQ is back online.")
+                        self._shown_code, self._code_uid, self.repeat_counter = b"", None, 0
+                    if away:
+                        await self.update_contacts_periodically(run_once=True)
+                        away = False
+            except Exception:
+                self.logger.exception("Failed to handle the login state of QQ")
+                interval = LOGIN_LOOK_INTERVAL
             await asyncio.sleep(interval)
 
     def deliver_alert_to_master(self, message: str):
