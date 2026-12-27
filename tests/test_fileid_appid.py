@@ -17,12 +17,9 @@ class FileidAppidTest(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.requested = []
         self.calls = 0
-        for patcher in (
-            patch.object(Utils, "_rkey_fetcher", None),
-            patch.dict(Utils._rkey_cache, clear=True),
-        ):
-            patcher.start()
-            self.addCleanup(patcher.stop)
+        patcher = patch.object(Utils, "_rkey_fetcher", None)
+        patcher.start()
+        self.addCleanup(patcher.stop)
         client_class = httpx.AsyncClient
 
         def serve(request):

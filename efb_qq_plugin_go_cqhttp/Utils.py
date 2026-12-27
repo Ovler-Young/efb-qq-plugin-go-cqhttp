@@ -7,7 +7,6 @@ import re
 import subprocess
 import sys
 import tempfile
-import time
 import urllib.parse
 from collections.abc import Awaitable, Callable
 from contextvars import ContextVar
@@ -350,195 +349,6 @@ qq_emoji_list = {
     323: "[嫌弃]",
 }
 
-# Names of the QQ faces newer than qq_emoji_list (ids above 323), from the QFace index.
-qq_face_names = {
-    324: "[吃糖]",
-    325: "[惊吓]",
-    326: "[生气]",
-    332: "[举牌牌]",
-    333: "[烟花]",
-    334: "[虎虎生威]",
-    336: "[豹富]",
-    337: "[花朵脸]",
-    338: "[我想开了]",
-    339: "[舔屏]",
-    341: "[打招呼]",
-    342: "[酸Q]",
-    343: "[我方了]",
-    344: "[大怨种]",
-    345: "[红包多多]",
-    346: "[你真棒棒]",
-    347: "[大展宏兔]",
-    348: "[福萝卜]",
-    349: "[坚强]",
-    350: "[贴贴]",
-    351: "[敲敲]",
-    352: "[咦]",
-    353: "[拜托]",
-    354: "[尊嘟假嘟]",
-    355: "[耶]",
-    356: "[666]",
-    357: "[裂开]",
-    358: "[骰子]",
-    359: "[包剪锤]",
-    360: "[亲亲]",
-    361: "[狗狗笑哭]",
-    362: "[好兄弟]",
-    363: "[狗狗可怜]",
-    364: "[超级赞]",
-    365: "[狗狗生气]",
-    366: "[芒狗]",
-    367: "[狗狗疑问]",
-    368: "[奥特笑哭]",
-    369: "[彩虹]",
-    370: "[祝贺]",
-    371: "[冒泡]",
-    372: "[气呼呼]",
-    373: "[忙]",
-    374: "[波波流泪]",
-    375: "[超级鼓掌]",
-    376: "[跺脚]",
-    377: "[嗨]",
-    378: "[企鹅笑哭]",
-    379: "[企鹅流泪]",
-    380: "[真棒]",
-    381: "[路过]",
-    382: "[emo]",
-    383: "[企鹅爱心]",
-    384: "[晚安]",
-    385: "[太气了]",
-    386: "[呜呜呜]",
-    387: "[太好笑]",
-    388: "[太头疼]",
-    389: "[太赞了]",
-    390: "[太头秃]",
-    391: "[太沧桑]",
-    392: "[龙年快乐]",
-    393: "[新年中龙]",
-    394: "[新年大龙]",
-    395: "[略略略]",
-    396: "[狼狗]",
-    397: "[抛媚眼]",
-    398: "[超级ok]",
-    399: "[tui]",
-    400: "[快乐]",
-    401: "[超级转圈]",
-    402: "[别说话]",
-    403: "[出去玩]",
-    404: "[闪亮登场]",
-    405: "[好运来]",
-    406: "[姐是女王]",
-    407: "[我听听]",
-    408: "[臭美]",
-    409: "[送你花花]",
-    410: "[么么哒]",
-    411: "[一起嗨]",
-    412: "[开心]",
-    413: "[摇起来]",
-    415: "[划龙舟]",
-    416: "[中龙舟]",
-    417: "[大龙舟]",
-    418: "[填罐罐]",
-    419: "[火车]",
-    420: "[中火车]",
-    421: "[大火车]",
-    422: "[粽于等到你]",
-    423: "[复兴号]",
-    424: "[续标识]",
-    425: "[求放过]",
-    426: "[玩火]",
-    427: "[偷感]",
-    428: "[收到]",
-    429: "[蛇年快乐]",
-    430: "[蛇身]",
-    431: "[蛇尾]",
-    432: "[灵蛇献瑞]",
-    433: "[大鸽]",
-    434: "[鸽来了]",
-    435: "[关我鸟事]",
-    436: "[跟鸽走]",
-    437: "[鸽鸽生气]",
-    438: "[可靠]",
-    439: "[鸽瞅瞅]",
-    440: "[鸽喜欢]",
-    441: "[相信鸽]",
-    442: "[鸽王]",
-    443: "[戳一下]",
-    444: "[超级6]",
-    445: "[比个心]",
-    446: "[超级心碎]",
-    447: "[太赞了]",
-    448: "[放大招]",
-    449: "[+1]",
-    450: "[撇嘴]",
-    451: "[色]",
-    452: "[微笑]",
-    453: "[发呆]",
-    454: "[得意]",
-    455: "[害羞]",
-    456: "[闭嘴]",
-    457: "[睡]",
-    458: "[我吗]",
-    459: "[优雅]",
-    460: "[硬撑]",
-    461: "[宕机]",
-    462: "[无语]",
-    463: "[新年快乐]",
-    464: "[马上到]",
-    465: "[拆红包]",
-    466: "[羞羞哒]",
-    467: "[摇花手]",
-    468: "[失眠]",
-    469: "[坚毅]",
-    470: "[马到成功]",
-    471: "[深情]",
-    472: "[心动]",
-    473: "[爱意]",
-    474: "[给你一拳]",
-    475: "[干饭]",
-    476: "[不是吧]",
-    477: "[你懂的]",
-    478: "[对的对的]",
-    479: "[不对不对]",
-    480: "[散味儿]",
-    481: "[学习]",
-    482: "[热化了]",
-    483: "[略]",
-    484: "[比爱心]",
-    485: "[开学啦]",
-    486: "[开学啦2]",
-    487: "[开学啦3]",
-    488: "[开学大吉]",
-    489: "[知识增加]",
-    490: "[能送我吗]",
-    491: "[自信学霸]",
-    492: "[让我细品]",
-    493: "[又是早八]",
-    494: "[举杯邀月]",
-    495: "[兔来]",
-    496: "[阴晴圆缺]",
-    497: "[休假了]",
-    498: "[中!]",
-    499: "[观月C位]",
-    500: "[秋秋赏月]",
-    501: "[秋秋之约]",
-    502: "[秋秋泛舟]",
-    503: "[秋愿达成]",
-    504: "[同你玩]",
-    505: "[送花花]",
-    506: "[捡到宝了]",
-    507: "[被发现了]",
-    508: "[马可波罗]",
-    509: "[李白]",
-    510: "[妲己]",
-    511: "[朵莉亚]",
-    512: "[王者召唤]",
-    513: "[王者开大]",
-    514: "[王者连招]",
-    515: "[王者再战]",
-    524: "[朵莉亚]",
-}
-
 
 # Where the Telegram master reads custom emoji inside a message text: [(start, end, custom_emoji_id), ...].
 CUSTOM_EMOJI_VENDOR_KEY = "blueset.telegram.custom_emoji"
@@ -681,14 +491,10 @@ def image_cq_codes_to_placeholder(text: str) -> str:
 
 
 # Fresh rkeys from the QQ client's /get_rkey, by rkey type (20 for group images, 10 for private ones).
-# The client caches its own keys and hands each out until 5 minutes before it expires, so keeping a key
-# here for at most 5 minutes means it is never used after it has expired.
+# The client keeps the keys itself and fetches new ones 5 minutes before they expire.
 _RKEY_TYPES = {1407: 20, 1406: 10}
-_RKEY_MAX_AGE = 5 * 60
 _RKEY_FETCH_TIMEOUT = 10.0
 _rkey_fetcher: Optional[Callable[[], Awaitable[Any]]] = None
-_rkey_cache: dict[int, tuple[str, float]] = {}
-_rkey_fetch_lock: Optional[asyncio.Lock] = None
 
 
 def set_rkey_fetcher(fetcher: Optional[Callable[[], Awaitable[Any]]]) -> None:
@@ -697,56 +503,17 @@ def set_rkey_fetcher(fetcher: Optional[Callable[[], Awaitable[Any]]]) -> None:
     _rkey_fetcher = fetcher
 
 
-def _rkey_records(payload: Any) -> dict[int, str]:
-    """Read {type: rkey} from /get_rkey's envelope, its data list, or a bare list."""
-    if isinstance(payload, dict):
-        payload = payload.get("data")
-    if isinstance(payload, dict):
-        payload = [payload]
-    if not isinstance(payload, (list, tuple)):
-        return {}
-    records: dict[int, str] = {}
-    for record in payload:
-        if not isinstance(record, dict):
-            continue
-        try:
-            key_type = int(record.get("type"))
-        except (TypeError, ValueError):
-            continue
-        rkey = record.get("rkey")
-        if rkey:
-            records[key_type] = str(rkey)
-    return records
-
-
-async def get_fresh_rkey(appid: Optional[int], max_age: float = _RKEY_MAX_AGE) -> Optional[str]:
-    """Return a cached rkey of the type <appid> uses, fetching both types at most once per max_age."""
-    global _rkey_fetch_lock
+async def get_fresh_rkey(appid: Optional[int]) -> Optional[str]:
+    """Return the QQ client's current rkey of the type <appid> uses."""
     key_type = _RKEY_TYPES.get(appid)  # type: ignore[arg-type]
-    if key_type is None:
+    if key_type is None or _rkey_fetcher is None:
         return None
-    cached = _rkey_cache.get(key_type)
-    if cached and time.monotonic() - cached[1] < max_age:
-        return cached[0]
-    fetcher = _rkey_fetcher
-    if fetcher is None:
+    try:
+        records = await asyncio.wait_for(_rkey_fetcher(), timeout=_RKEY_FETCH_TIMEOUT)
+        return next((record["rkey"] for record in records if record["type"] == key_type), None)
+    except Exception as e:
+        logger.warning("Could not fetch a fresh rkey: %s", e)
         return None
-    if _rkey_fetch_lock is None:
-        _rkey_fetch_lock = asyncio.Lock()
-    async with _rkey_fetch_lock:
-        cached = _rkey_cache.get(key_type)
-        if cached and time.monotonic() - cached[1] < max_age:
-            return cached[0]
-        try:
-            payload = await asyncio.wait_for(fetcher(), timeout=_RKEY_FETCH_TIMEOUT)
-        except Exception as e:
-            logger.warning("Could not fetch a fresh rkey: %s", e)
-            return None
-        records = _rkey_records(payload)
-        stamp = time.monotonic()
-        for record_type, rkey in records.items():
-            _rkey_cache[record_type] = (rkey, stamp)
-        return records.get(key_type)
 
 
 def _appid_of(url: str) -> Optional[int]:

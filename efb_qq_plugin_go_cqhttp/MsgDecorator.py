@@ -32,7 +32,6 @@ from .Utils import (
     DownloadTooLargeError,
     md5_of_file,
     qq_emoji_list,
-    qq_face_names,
     retry_image_by_md5,
     without_rkey,
 )
@@ -173,8 +172,7 @@ def _zone_token_text(token: "re.Match") -> str:
             if first <= code <= last:
                 if isinstance(face, str):
                     return chr(ord(face) + code - first)
-                face_id = face + code - first
-                return qq_emoji_list.get(face_id) or qq_face_names.get(face_id, "[表情]")
+                return qq_emoji_list.get(face + code - first, "[表情]")
         return "[表情]"
     if token["nick"] is not None:
         return "@" + unquote(token["nick"])

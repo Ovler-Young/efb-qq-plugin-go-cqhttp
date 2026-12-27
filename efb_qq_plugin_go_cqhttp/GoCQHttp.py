@@ -55,7 +55,6 @@ from .Utils import (
     SENT_TIME_VENDOR_KEY,
     TELEGRAM_STICKER_VENDOR_KEY,
     load_qq_face_map,
-    qq_face_names,
     async_send_messages_to_master,
     coolq_text_encode,
     download_file_with_limit,
@@ -280,10 +279,8 @@ class GoCQHttp(BaseClient):
                     if sticker:
                         main_text = sticker["emoji"]
                         emoji_list.append((0, len(main_text), sticker["custom_emoji_id"]))
-                    elif qq_face in qq_emoji_list:
-                        main_text = qq_emoji_list[qq_face]
                     else:
-                        main_text = qq_face_names.get(qq_face, "\u2753")  # ❓
+                        main_text = qq_emoji_list.get(qq_face, "\u2753")  # ❓
             elif msg_type == "at":
                 # todo Recheck if bug exists
                 g_id = context["group_id"]
