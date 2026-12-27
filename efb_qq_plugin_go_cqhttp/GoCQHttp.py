@@ -57,6 +57,7 @@ from .Utils import (
     load_qq_face_map,
     async_send_messages_to_master,
     coolq_text_encode,
+    download_error,
     download_file_with_limit,
     download_group_avatar,
     download_user_avatar,
@@ -66,7 +67,6 @@ from .Utils import (
     set_rkey_fetcher,
     set_source_time,
     strf_time,
-    without_rkey,
     DownloadTooLargeError,
 )
 
@@ -1857,8 +1857,9 @@ class GoCQHttp(BaseClient):
                 kind="File",
             )
             return
-        except Exception as e:
-            self.logger.warning(f"Failed to download file from {without_rkey(download_url)}: {without_rkey(e)}")
+        except Exception:
+            # EFB prints only errors by default, and a file that is missing has to leave a trace.
+            self.logger.error("File download failed: %s, Notice: %s", download_error.get(), context["uid"])
             await self._send_placeholder_file_message(
                 context=context,
                 download_url=download_url,

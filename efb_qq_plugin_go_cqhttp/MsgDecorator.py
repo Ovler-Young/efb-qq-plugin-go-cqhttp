@@ -30,10 +30,10 @@ from .Utils import (
     download_voice,
     download_file_with_limit,
     DownloadTooLargeError,
+    failure_reason,
     md5_of_file,
     qq_emoji_list,
     retry_image_by_md5,
-    without_rkey,
 )
 
 if TYPE_CHECKING:
@@ -245,6 +245,7 @@ class QQMsgProcessor:
         try:
             efb_file = await cq_get_image(data["url"], max_bytes=limit or None)
             if efb_file is None:
+                reason = download_error.get()  # the retry by MD5 sets its own
                 efb_file = await retry_image_by_md5(data["url"], data.get("file"), max_bytes=limit or None)
         except DownloadTooLargeError:
             # Over-limit: return a File-type message with link in text, no file
@@ -271,11 +272,7 @@ class QQMsgProcessor:
             efb_msg.text = "[Image download failed]"
             # Not shown, as it has a key and often no longer works. The image fallback middleware reads it.
             efb_msg.vendor_specific["qq_image_url"] = data["url"]
-            self.logger.warning(
-                "Image download failed. URL: %s, File: %s",
-                without_rkey(data.get("url", "N/A")),
-                data.get("file", "N/A"),
-            )
+            self.logger.warning("Image download failed: %s, File: %s", reason, data.get("file", "N/A"))
             return [efb_msg]
 
         efb_msg.type = MsgType.Image
@@ -324,7 +321,8 @@ class QQMsgProcessor:
         try:
             efb_msg = None if saved else await asyncio.wait_for(self._qq_picture(url, emoji_id, chat), limit)
         except asyncio.TimeoutError:
-            self.logger.error("Market face not downloaded within %s seconds: %s", limit, url)
+            reason = failure_reason(f"not in {limit} seconds", url)
+            self.logger.error("Market face download failed: %s, File: %s", reason, emoji_id)
             efb_msg = None
         if efb_msg:
             efb_msg.vendor_specific[QQ_STICKER_VENDOR_KEY] = True
@@ -375,7 +373,8 @@ class QQMsgProcessor:
             if mime == "application/json" or mime.startswith("text/"):  # what QQ answers when it refuses a download
                 raise ValueError(f"the address answered with {mime}")
         except Exception as e:
-            logging.getLogger(__name__).warning("Failed to download voice: %s", without_rkey(e))
+            reason = failure_reason(repr(e), url)
+            self.logger.warning("Voice download failed: %s, File: %s", reason, data.get("file", "N/A"))
             return [no_sound]
         return [Message(type=MsgType.Audio, file=file, path=file.name, mime=mime)]
 
@@ -595,7 +594,7 @@ class QQMsgProcessor:
             reasons.add(type(e).__name__)  # not its text, which could have something of the login in it
         if not reasons:
             return text, pictures
-        self.logger.warning("QQ Zone post not taken from the store, %s %s", ", ".join(sorted(reasons)), link)
+        self.logger.warning("QQ Zone post %s not taken from the store, %s", query["i"][0], ", ".join(sorted(reasons)))
         for picture in pictures.values():
             picture.file.close()
         return "", {}
@@ -608,7 +607,8 @@ class QQMsgProcessor:
                 await asyncio.wait_for(kept, ZONE_STORE_TIMEOUT)
         except Exception as e:  # noqa: BLE001 - whatever goes wrong, this share has all it needs
             # Without the error's text, as a database error can have the whole post in it.
-            self.logger.warning("QQ Zone post not kept in the store, %s %s", type(e).__name__, link)
+            post = parse_qs(urlparse(link).query).get("i", ["without an id"])[0]
+            self.logger.warning("QQ Zone post %s not kept in the store, %s", post, type(e).__name__)
 
     async def _zone_post_messages(self, meta):
         """The post on a QQ Zone card: its whole text, then its pictures and videos. Empty if it cannot be read."""
@@ -966,7 +966,7 @@ class QQMsgProcessor:
         except Exception:
             efb_msg.type = MsgType.Text
             efb_msg.text = "[Video download failed]"
-            self.logger.warning("Failed to download video from URL: %s", without_rkey(data.get("url", "N/A")))
+            self.logger.warning("Video download failed: %s, File: %s", download_error.get(), data.get("file", "N/A"))
         return [efb_msg]
 
     def qq_redbag_wrapper(self, data, _: Chat = None):

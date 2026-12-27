@@ -59,6 +59,13 @@ class VoiceMessageTest(unittest.IsolatedAsyncioTestCase):
             with self.subTest(data=data, answer=answer):
                 self.assert_no_sound(await self.receive(data, answer))
 
+    async def test_the_log_has_the_reason_but_not_the_address(self):
+        line = "Voice download failed: ConnectTimeout('too slow') at multimedia.nt.qq.com.cn, File: abc.amr"
+        for url in (URL, "https://multimedia.nt.qq.com.cn&rkey=KEY&spec=0"):
+            with self.subTest(url), self.assertLogs("efb_qq_plugin_go_cqhttp.MsgDecorator", "WARNING") as logs:
+                await self.receive({"file": "abc.amr", "url": url}, httpx.ConnectTimeout("too slow"))
+            self.assertEqual([record.getMessage() for record in logs.records], [line])
+
     async def test_damaged_silk_does_not_end_this_process(self):
         voice = bytearray(silk_voice(3))
         voice[10:12] = b"ju"  # the length of the first block, now larger than the decoder's buffer
