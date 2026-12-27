@@ -9,6 +9,7 @@ import uuid
 from collections import deque
 from concurrent.futures import Future
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from typing import Any, BinaryIO, Dict, List, Optional, Tuple, Union
 
 import aiocqhttp
@@ -1017,7 +1018,12 @@ class GoCQHttp(BaseClient):
         The uid of the messages comes from the notice, so that the master recognizes
         them if they were delivered before. The client stops waiting for the answer
         after some time, so a notice that comes again does not start a second download.
+
+        What was fetched of the file is deleted once the notice is handled, but not while EFB exits:
+        the notice then comes again, and the next run goes on where this one stopped.
         """
+        from ehforwarderbot.__main__ import exit_event
+
         notice = json.dumps(context, sort_keys=True)
         uid = context["uid"] = f"{context['user_id']}_{uuid.uuid5(uuid.NAMESPACE_OID, notice)}"
 
@@ -1030,12 +1036,18 @@ class GoCQHttp(BaseClient):
             else:
                 # Remembered for a while, as the client may be about to post the notice again.
                 asyncio.get_running_loop().call_later(3600, self._file_tasks.pop, uid)
+            if not exit_event.is_set():
+                self._file_part(uid).unlink(missing_ok=True)
 
         if uid not in self._file_tasks:
             self._file_tasks[uid] = asyncio.create_task(_handle_logged())
         # A client that disconnects ends this request, but not the task.
         await asyncio.shield(self._file_tasks[uid])
         await self._hold_request_on_exit()
+
+    def _file_part(self, uid: str) -> Path:
+        """Where the file of the notice `uid` is fetched to."""
+        return get_data_path(self.channel.channel_id) / f"{uid}.part"
 
     def relogin(self):
         raise NotImplementedError
@@ -1760,7 +1772,12 @@ class GoCQHttp(BaseClient):
     async def async_download_file(self, context, download_url):
         try:
             # Defensive limit in case upstream metadata was wrong
-            res = await download_file_with_limit(download_url, max_bytes=self.file_size_limit_bytes)
+            res = await download_file_with_limit(
+                download_url,
+                max_bytes=self.file_size_limit_bytes,
+                part=self._file_part(context["uid"]),
+                size=context["file"]["size"],
+            )
         except DownloadTooLargeError:
             await self._send_placeholder_file_message(
                 context=context,
@@ -1799,8 +1816,15 @@ class GoCQHttp(BaseClient):
         await async_send_messages_to_master(efb_msg)
 
     async def async_download_group_file(self, context, group_id, file_id, busid):
-        file = await self.coolq_api_query("get_group_file_url", group_id=group_id, file_id=file_id, busid=busid)
-        download_url = file["url"]
+        try:
+            file = await self.coolq_api_query("get_group_file_url", group_id=group_id, file_id=file_id, busid=busid)
+            download_url = file["url"]
+        except Exception as e:
+            # QQ can refuse a new link to an older file. The one in the notice may still work.
+            download_url = context["file"].get("url")
+            if not download_url:
+                raise
+            self.logger.warning("No new link to the file of notice %s, trying the one in it: %r", context["uid"], e)
         await self.async_download_file(context, download_url)
 
     def get_chat_picture(self, chat: "Chat") -> BinaryIO:
