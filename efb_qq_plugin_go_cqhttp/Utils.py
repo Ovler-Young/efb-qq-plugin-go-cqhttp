@@ -369,7 +369,8 @@ SOURCE_TIME_VENDOR_KEY = "blueset.telegram.source_time"
 SENT_TIME_VENDOR_KEY = "blueset.telegram.sent_time"
 
 # On each message made from a QQ message that became several, in QQ's order:
-# {"id": the QQ message id, "number": 1 to total, "total": how many there are}.
+# {"id": the QQ message id, "number": 1 to total, "total": how many there are}. Those of a group album upload also have
+# "rich": True. The Telegram master then sends a rich message even for one picture, so that it can be replaced later.
 MESSAGE_PART_VENDOR_KEY = "blueset.telegram.message_part"
 
 # On each message made from a QQ message that answers another one: the uid of the answered message, for the log of the
