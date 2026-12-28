@@ -546,6 +546,7 @@ class GoCQHttp(BaseClient):
                         efb_msg.vendor_specific[SENT_TIME_VENDOR_KEY] = context["time"]
                     if len(parts) > 1:
                         efb_msg.vendor_specific[MESSAGE_PART_VENDOR_KEY] = {
+                            **efb_msg.vendor_specific.get(MESSAGE_PART_VENDOR_KEY, {}),
                             "id": coolq_msg_id,
                             "number": i + 1,
                             "total": len(parts),

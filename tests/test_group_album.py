@@ -4,9 +4,10 @@ import json
 import tempfile
 import unittest
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
-from ehforwarderbot import MsgType
+from ehforwarderbot import MsgType, coordinator
+from ehforwarderbot.channel import SlaveChannel
 from PIL import Image
 
 from efb_qq_plugin_go_cqhttp.Exceptions import CoolQAPIFailureException
@@ -15,6 +16,8 @@ from efb_qq_plugin_go_cqhttp.MsgDecorator import QQMsgProcessor
 from efb_qq_plugin_go_cqhttp.Utils import DownloadTooLargeError
 
 MODULE = "efb_qq_plugin_go_cqhttp.MsgDecorator"
+CLIENT = "efb_qq_plugin_go_cqhttp.GoCQHttp"
+PART_KEY = "blueset.telegram.message_part"
 
 
 def picture_file(url):
@@ -48,6 +51,7 @@ class GroupAlbumTest(unittest.IsolatedAsyncioTestCase):
             self.assertIn("好看", message.text)
             self.assertIn(self.link, message.text)
             self.assertNotIn(self.preview, message.text)
+            self.assertNotIn(PART_KEY, message.vendor_specific)
 
     async def test_oversized_upload_keeps_both_links(self):
         album = {"title": "新照片", "preview": self.preview, "jumpUrl": self.link}
@@ -59,6 +63,7 @@ class GroupAlbumTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("新照片", message.text)
         self.assertIn(self.preview, message.text)
         self.assertIn(self.link, message.text)
+        self.assertNotIn(PART_KEY, message.vendor_specific)
 
     async def _upload_card_message(self, count_text):
         feed = {
@@ -74,7 +79,7 @@ class GroupAlbumTest(unittest.IsolatedAsyncioTestCase):
             Image.new("RGB", (2, 2)).save(photo, format="PNG")
             photo.seek(0)
             with patch("efb_qq_plugin_go_cqhttp.MsgDecorator.cq_get_image", return_value=photo):
-                (message,) = await self.client.call_msg_decorator("json", {"data": json.dumps(card)})
+                message, _ = await self.client.call_msg_decorator("json", {"data": json.dumps(card)})
         return message
 
     async def test_upload_of_unknown_size_shows_no_count(self):
@@ -102,8 +107,14 @@ class GroupAlbumUploadTest(unittest.IsolatedAsyncioTestCase):
     text = f"【群相册】\n\n群相册《春游》\n上传4张图片\n\n{link}"
 
     def setUp(self):
-        self.client = GoCQHttp.__new__(GoCQHttp)
-        self.client.msg_decorator = QQMsgProcessor(self.client)
+        bot = MagicMock(call_action=AsyncMock(return_value={"good": True, "online": True}))
+        bot.on_message = lambda handler: setattr(self, "handle", handler)
+        config = {"GoCQHttp": {"api_root": "http://127.0.0.1:5700", "access_token": ""}}
+        channel = MagicMock(spec=SlaveChannel, channel_id="test.qq", channel_name="QQ", channel_emoji="Q")
+        with patch(f"{CLIENT}.CQHttp", return_value=bot):
+            self.client = GoCQHttp("GoCQHttp", config, channel)
+        self.client.chat_manager = AsyncMock()
+        self.client.get_user_info = AsyncMock(return_value={"remark": "小明", "is_in_group": False})
         self.client.coolq_api_query = AsyncMock(return_value={"items": [self.item(n) for n in range(4)]})
         self.download = AsyncMock(side_effect=picture_file)
         for name, seconds in (("ALBUM_LIST_TIMEOUT", 0.2), ("ALBUM_LIST_PAUSE", 0.01)):
@@ -125,14 +136,22 @@ class GroupAlbumUploadTest(unittest.IsolatedAsyncioTestCase):
             "picNum": 1,
         }
         card = {"app": "com.tencent.feed.lua", "bizsrc": "group_album.upload", "meta": {"feed": feed}}
+        return await self.deliver_card(card, chat)
 
+    async def deliver_card(self, card, chat="group_1"):
         def fetch(url, max_bytes):
             return self.download(url)
 
-        with patch(f"{MODULE}.cq_get_image", fetch), patch(f"{MODULE}.download_file_with_limit", fetch):
-            messages = await self.client.call_msg_decorator(
-                "json", {"data": json.dumps(card)}, SimpleNamespace(uid=chat)
-            )
+        self.client.chat_manager.build_efb_chat_as_group.return_value = SimpleNamespace(uid=chat)
+        event = {"message_type": "group", "sub_type": "normal", "group_id": 1, "user_id": 2, "message_id": 7}
+        messages = []
+        with (
+            patch(f"{MODULE}.cq_get_image", fetch),
+            patch(f"{MODULE}.download_file_with_limit", fetch),
+            patch.object(coordinator, "master", MagicMock(), create=True),
+            patch(f"{CLIENT}.async_send_messages_to_master", AsyncMock(side_effect=messages.append)),
+        ):
+            await self.handle({**event, "message": [{"type": "json", "data": {"data": json.dumps(card)}}]})
         for message in messages:
             if message.file:
                 self.addCleanup(message.file.close)
@@ -146,6 +165,13 @@ class GroupAlbumUploadTest(unittest.IsolatedAsyncioTestCase):
             with picture_file(f"http://qungz.photo.store.qq.com/{path}") as photo:
                 names.append(f"{hashlib.md5(photo.read()).hexdigest()}.image.png")
         return names
+
+    def assert_marked(self, messages):
+        """Every part says which one it is, and that the Telegram master is to send a rich message."""
+        self.assertEqual(
+            [message.vendor_specific[PART_KEY] for message in messages],
+            [{"rich": True, "id": 7, "number": n, "total": len(messages)} for n in range(1, len(messages) + 1)],
+        )
 
     def downloaded(self):
         return [call.args[0].rpartition("/")[2] for call in self.download.await_args_list]
@@ -164,6 +190,7 @@ class GroupAlbumUploadTest(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual([m.filename for m in messages[1:]], self.names(0, 1, 2, 3))
                 self.assertIn(self.link, messages[0].text)
                 self.assertEqual([message.text for message in messages[1:]], [""] * 4)
+                self.assert_marked(messages)
                 self.client.coolq_api_query.assert_awaited_with(
                     "get_group_album_upload", group_id=1, album_id="V6*a.b!", batch_id="2147483671"
                 )
@@ -249,19 +276,30 @@ class GroupAlbumUploadTest(unittest.IsolatedAsyncioTestCase):
             with self.subTest(name):
                 self.download.reset_mock()
                 self.client.coolq_api_query = AsyncMock(side_effect=answer)
-                (message,) = await self.deliver()
+                message, cover = await self.deliver()
 
-                self.assertEqual((message.type, message.text), (MsgType.Image, self.text))
+                self.assertEqual((message.type, message.text), (MsgType.Text, self.text))
+                self.assertEqual((cover.type, cover.text), (MsgType.Image, ""))
                 self.assertEqual(self.downloaded(), ["cover"])
+                self.assert_marked([message, cover])
+
+    async def test_the_older_card_gives_its_text_and_cover_too(self):
+        miniapp = {"title": "新照片", "preview": "http://qungz.photo.store.qq.com/cover", "jumpUrl": self.link}
+        card = {"app": "com.tencent.miniapp.lua", "bizsrc": "groupalbum.upload", "meta": {"miniapp": miniapp}}
+        message, cover = await self.deliver_card(card)
+
+        self.assertEqual((message.type, message.text), (MsgType.Text, f"【群相册】\n\n新照片\n\n{self.link}"))
+        self.assertEqual((cover.type, cover.text, cover.filename), (MsgType.Image, "", *self.names("cover")))
+        self.assert_marked([message, cover])
 
     async def test_no_album_is_read_for_another_group_or_a_single_picture(self):
         for count_text, chat in (("上传4张图片", "group_2"), ("上传4张图片", "private_1"), ("上传1张图片", "group_1")):
             with self.subTest(count_text=count_text, chat=chat):
                 self.download.reset_mock()
-                (message,) = await self.deliver(count_text, chat)
+                message, cover = await self.deliver(count_text, chat)
 
                 self.assertEqual(self.downloaded(), ["cover"])
-                self.assertEqual([message.filename], self.names("cover"))
+                self.assertEqual([cover.filename], self.names("cover"))
                 self.assertIn(count_text, message.text)
                 self.client.coolq_api_query.assert_not_awaited()
 
@@ -280,9 +318,10 @@ class GroupAlbumUploadTest(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual([message.type for message in messages], [MsgType.Text, MsgType.Video])
         self.assertIn("上传1个视频", messages[0].text)
+        self.assert_marked(messages)
 
         self.download.side_effect = lambda url: picture_file(url) if url.endswith("cover") else None
-        (message,) = await self.deliver("上传1个视频")
+        message, cover = await self.deliver("上传1个视频")
 
-        self.assertEqual([message.filename], self.names("cover"))
+        self.assertEqual([cover.filename], self.names("cover"))
         self.assertIn("上传1个视频", message.text)

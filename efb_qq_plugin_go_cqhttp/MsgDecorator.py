@@ -21,6 +21,7 @@ from PIL import Image
 from .Utils import (
     BROWSER_HEADERS,
     CUSTOM_EMOJI_VENDOR_KEY,
+    MESSAGE_PART_VENDOR_KEY,
     QQ_SHOP_STICKER_VENDOR_KEY,
     QQ_STICKER_VENDOR_KEY,
     async_get_file_with_limit,
@@ -557,12 +558,19 @@ class QQMsgProcessor:
         return [pictures[number] for number in sorted(pictures)]
 
     async def _group_album_messages(self, meta, pictures=None):
+        """`pictures` is None if the card is not about an upload, and empty if there is at most a cover to show."""
         title = meta["title"]
         if meta.get("desc"):
             title += "\n" + meta["desc"]
         messages = await self._preview_card_messages(
             "群相册", title, meta.get("preview", ""), meta.get("jumpUrl", ""), pictures
         )
+        if pictures is not None and messages[-1].file:
+            if not pictures:
+                messages.insert(0, Message(type=MsgType.Text, text=messages[0].text))
+                messages[1].text = ""
+            for message in messages:
+                message.vendor_specific[MESSAGE_PART_VENDOR_KEY] = {"rich": True}
         return await self._name_by_md5(messages)
 
     async def _name_by_md5(self, messages):
@@ -710,7 +718,7 @@ class QQMsgProcessor:
                 bizsrc = dict_data.get("bizsrc", "")
 
                 if bizsrc == "groupalbum.upload":
-                    return await self._group_album_messages(meta_miniapp)
+                    return await self._group_album_messages(meta_miniapp, [])
                 elif bizsrc == "qzone.shuoshuosharepicture":
                     # QQ空间说说分享
                     if messages := await self._zone_post_messages(meta_miniapp):
