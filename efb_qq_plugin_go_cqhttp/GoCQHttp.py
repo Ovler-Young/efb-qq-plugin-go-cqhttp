@@ -63,6 +63,7 @@ from .Exceptions import (
 from .MsgDecorator import QQMsgProcessor
 from .Utils import (
     MESSAGE_PART_VENDOR_KEY,
+    QUOTE_VENDOR_KEY,
     QQ_STICKER_VENDOR_KEY,
     REPLY_TO_VENDOR_KEY,
     SENT_TIME_VENDOR_KEY,
@@ -77,6 +78,7 @@ from .Utils import (
     image_cq_codes_to_placeholder,
     process_quote_text,
     qq_emoji_list,
+    quoted_segment,
     set_rkey_fetcher,
     set_source_time,
     strf_time,
@@ -88,6 +90,9 @@ logging.getLogger("aiocqhttp").setLevel(logging.WARNING)
 
 # What QQ sends in place of a message that this client cannot show.
 UNSUPPORTED_NOTICE = "[暂不支持该消息类型，请用手机QQ查看]"
+
+# The quote of a reply whose answered message the client cannot give.
+UNREADABLE_QUOTE = "「[Message unavailable]」\n- - - - - - - - - - - - - - -\n"
 
 BEIJING_TIME = timezone(timedelta(hours=8))
 
@@ -226,6 +231,25 @@ class GoCQHttp(BaseClient):
                 return element
             return {"data": {"text": text}, "type": "text"}
 
+        async def text_of_answered(context: Dict[str, Any], original_msg: Dict[str, Any]) -> str:
+            """The answered message as the quote in a reply shows it."""
+            segments = original_msg.get("message")
+            if not isinstance(segments, list):
+                return image_cq_codes_to_placeholder(original_msg.get("raw_message") or "")
+            pieces = []
+            for segment in segments:
+                kind, data = segment["type"], segment["data"]
+                if kind == "text":
+                    pieces.append(data["text"])
+                elif kind == "at" and str(data["qq"]) != "all" and "group_id" in context:
+                    member = (await self.get_user_info(data["qq"], group_id=context["group_id"]))["in_group_info"]
+                    pieces.append(f"@{member['card'] or member['nickname']} ")
+                elif kind == "at":
+                    pieces.append(f"@{data['qq']} ")
+                elif kind != "reply":
+                    pieces.append(quoted_segment(kind, data))
+            return "".join(pieces)
+
         async def forward_msgs_wrapper(msg_elements: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
             fmt_msgs: List[Dict[str, Any]] = []
             for msg in msg_elements:
@@ -333,31 +357,19 @@ class GoCQHttp(BaseClient):
                         # 如果没有 'qq'，通过 'id' 调用 get_msg 获取完整消息
                         original_msg = await self.coolq_api_query("get_msg", message_id=msg_data["id"])
                         ref_user = await self.get_user_info(original_msg["sender"]["user_id"])
-                        original_text = original_msg.get("raw_message")
-                        if (
-                            not original_text
-                            and "message" in original_msg
-                            and isinstance(original_msg["message"], list)
-                        ):
-                            text_segments = [
-                                seg["data"]["text"]
-                                for seg in original_msg["message"]
-                                if seg["type"] == "text" and "data" in seg and "text" in seg["data"]
-                            ]
-                            original_text = "".join(text_segments)
-                        original_text = image_cq_codes_to_placeholder(original_text or "")
+                        original_text = await text_of_answered(context, original_msg)
                         main_text = (
-                            f'「{ref_user["remark"]}（{ref_user["nickname"]}）：{original_text}」\n'
+                            f'「{ref_user["remark"]}（{ref_user["nickname"]}）：{original_text or "[Message]"}」\n'
                             "- - - - - - - - - - - - - - -\n"
                         )
                 except KeyError as e:
                     self.logger.error(f"KeyError occurred: {e}")
                     self.logger.debug(f"Failed to process reply message with msg_data: {msg_data}")
-                    main_text = ""
+                    main_text = UNREADABLE_QUOTE
                 except Exception as e:
                     self.logger.error(f"An unexpected error occurred: {e}")
                     self.logger.debug(f"Failed to process reply message with msg_data: {msg_data}")
-                    main_text = ""
+                    main_text = UNREADABLE_QUOTE
             elif msg_type == "forward":
                 try:
                     forward_msgs = (await self.coolq_api_query("get_forward_msg", message_id=msg_data["id"]))[
@@ -406,7 +418,16 @@ class GoCQHttp(BaseClient):
             Iterate through `msg_elements` and call `message_element_wrapper` for each element.
             """
 
-            return join_elements([await message_element_wrapper(context, element, chat) for element in msg_elements])
+            wrapped = [await message_element_wrapper(context, element, chat) for element in msg_elements]
+            context["quote"] = ""
+            # The client puts a message's own reply first. Its quote is handed over apart from what the reply says,
+            # unless it says nothing.
+            if msg_elements and msg_elements[0]["type"] == "reply":
+                own = join_elements(wrapped[1:])
+                if own[0].strip() or own[1]:
+                    context["quote"] = wrapped[0][0]
+                    return own
+            return join_elements(wrapped)
 
         def join_elements(
             wrapped: List[ElementResult],
@@ -569,6 +590,8 @@ class GoCQHttp(BaseClient):
                             "number": i + 1,
                             "total": len(parts),
                         }
+                    if i == 0 and context["quote"]:
+                        efb_msg.vendor_specific[QUOTE_VENDOR_KEY] = context["quote"]
                     if answered:
                         efb_msg.vendor_specific[REPLY_TO_VENDOR_KEY] = f"{chat.uid.split('_')[-1]}_{answered}"
                     # if qq_uid != '80000000':
