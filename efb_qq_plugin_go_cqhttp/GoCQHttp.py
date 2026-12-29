@@ -125,7 +125,7 @@ class GoCQHttp(BaseClient):
     update_repeat_counter = 0
     _patch_lock = threading.Lock()
 
-    def __init__(self, client_id: str, config: Dict[str, Any], channel):
+    def __init__(self, client_id: str, config: Dict[str, Any], channel) -> None:
         super().__init__(client_id, config)
         self.client_config = config[self.client_id]
 
@@ -959,7 +959,7 @@ class GoCQHttp(BaseClient):
             time.sleep(LOGIN_LOOK_INTERVAL)
             asyncio.run(self.check_status_periodically(run_once=True))
 
-    def run_instance(self, host: str, port: int, debug: bool = False):
+    def run_instance(self, host: str, port: int, debug: bool = False) -> None:
         """
         Run the http server in a new thread. Although EFB will create a
         thread for each slave instance, however, each thread would call
@@ -968,7 +968,7 @@ class GoCQHttp(BaseClient):
         thus avoiding blocking the whole EFB process.
         """
 
-        def _run():
+        def _run() -> None:
             """
             The thread entry point, which would initialize the http server
             config. And will use `loop.create_task` to start the server,
@@ -1039,7 +1039,7 @@ class GoCQHttp(BaseClient):
         if exit_event.is_set():
             await asyncio.Event().wait()
 
-    async def _handle_file_notice(self, context, handle):
+    async def _handle_file_notice(self, context: Event, handle):
         """
         Handle the notice of a file with `handle`, and return only when that is done:
         the QQ client posts a notice again until it is answered.
@@ -1089,7 +1089,7 @@ class GoCQHttp(BaseClient):
         desc=("Force efb-qq-slave to refresh status from CoolQ Client.\n" "Usage: {function_name}"),
     )
     # pyrefly: ignore[bad-override]  # ehforwarderbot types @extra as returning a str, not the method
-    def login(self, param: str = ""):
+    def login(self, param: str = "") -> str:
         asyncio.run(self.check_status_periodically(run_once=True))
         return "Done"
 
@@ -1153,11 +1153,11 @@ class GoCQHttp(BaseClient):
             users.append(efb_chat)
         return users
 
-    def receive_message(self):
+    def receive_message(self) -> None:
         # Replaced by handle_msg()
         pass
 
-    def supported_message_types(self):
+    def supported_message_types(self) -> set[MsgType]:
         """
         Return a set of supported message types to the efb-qq-slave
         """
@@ -1289,7 +1289,7 @@ class GoCQHttp(BaseClient):
         else:
             return None
 
-    async def get_group_member_list(self, group_id, no_cache=False) -> List[Dict[str, Any]]:
+    async def get_group_member_list(self, group_id: int, no_cache=False) -> List[Dict[str, Any]]:
         """
         First call the `/get_group_member_list` API to get the member
         list of the group. And update the `group_member_dict`. And
@@ -1328,7 +1328,7 @@ class GoCQHttp(BaseClient):
     async def get_user_info(
         self,
         user_id: Union[int, str],
-        group_id: Optional[str] = None,
+        group_id: Optional[int] = None,
         no_cache=False,
         sender: Optional[Dict[str, Any]] = None,
     ):
@@ -1390,7 +1390,7 @@ class GoCQHttp(BaseClient):
             user["remark"] = user["nickname"]
         return user
 
-    async def get_group_info(self, group_id, no_cache=False):
+    async def get_group_info(self, group_id, no_cache: bool = False):
         if no_cache or not self._group_list_loaded:
             await self.update_group_list()
         group = self.group_dict.get(group_id)
@@ -1410,7 +1410,7 @@ class GoCQHttp(BaseClient):
                 self.extra_group_list.append(external_group)
             return external_group
 
-    async def coolq_send_message(self, msg_type, uid, message) -> MessageID:
+    async def coolq_send_message(self, msg_type: str, uid: str, message: str) -> MessageID:
         keyword = msg_type if msg_type != "private" else "user"
         message_id, sent = None, Future()
         self._sends.append((f"{msg_type}_{uid}", sent))
@@ -1421,7 +1421,7 @@ class GoCQHttp(BaseClient):
             message_id = res["message_id"]
         finally:
             sent.set_result(message_id)
-        return MessageID(str(uid) + "_" + str(message_id))
+        return MessageID(f"{uid}_{message_id}")
 
     async def _is_sent_from_here(self, chat_uid: str, message_id: int) -> bool:
         """
@@ -1436,7 +1436,7 @@ class GoCQHttp(BaseClient):
                 return True
         return False
 
-    async def coolq_send_file(self, msg_type, uid, path, filename) -> MessageID:
+    async def coolq_send_file(self, msg_type: str, uid: str, path: Path | None, filename: str | None) -> MessageID:
         """
         Send a file to the user/group. We already have the temp file,
         which is the `path`. It is a PosixPath object. We need to use
@@ -1459,9 +1459,9 @@ class GoCQHttp(BaseClient):
         func_name = f"upload_{msg_type}_file"
 
         await self.coolq_api_query(func_name, **{keyword + "_id": uid}, file=str(path), name=filename)
-        return MessageID(str(uid) + "_" + str(hash(path)))
+        return MessageID(f"{uid}_{hash(path)}")
 
-    async def _coolq_api_wrapper(self, func_name, **kwargs):
+    async def _coolq_api_wrapper(self, func_name: str, **kwargs):
         try:
             res = await self.coolq_bot.call_action(func_name, **kwargs)
         except NetworkError as e:
@@ -1487,7 +1487,7 @@ class GoCQHttp(BaseClient):
         else:
             raise CoolQOfflineException(("CoolQ Client isn't working correctly!"))
 
-    async def coolq_api_query(self, func_name, **kwargs) -> Any:
+    async def coolq_api_query(self, func_name: str, **kwargs) -> Any:
         """# Do not call get_status too frequently
         if self.check_running_status():
             return self._coolq_api_wrapper(func_name, **kwargs)
@@ -1546,7 +1546,7 @@ class GoCQHttp(BaseClient):
             await async_send_messages_to_master(msg)
             self._login_shown[prompt["id"]] = prompt["picture"]
 
-    def _answer_login(self, text: str):
+    def _answer_login(self, text: str) -> None:
         """Hand what the user has typed to the QQ client, whose login waits for it."""
         if not any(prompt["answer"] for prompt in self._login_prompts() or []):
             raise EFBMessageError("QQ 现在没有在等待输入。")
@@ -1637,7 +1637,7 @@ class GoCQHttp(BaseClient):
                 if self._login_file and self._login_file.exists():
                     break
 
-    def deliver_alert_to_master(self, message: str):
+    def deliver_alert_to_master(self, message: str) -> None:
         context = {
             "message": message,
             "uid_prefix": "alert",
@@ -1717,14 +1717,14 @@ class GoCQHttp(BaseClient):
                 return
             await asyncio.sleep(interval)
 
-    async def get_friend_remark(self, uid):
+    async def get_friend_remark(self, uid: int):
         if not self._friend_list_loaded:
             await self.update_friend_list()
         if uid not in self.friend_dict:
             return None  # I don't think you have such a friend
         return self.friend_dict[uid]["remark"]
 
-    async def send_efb_group_notice(self, context, uid=None):
+    async def send_efb_group_notice(self, context: Event, uid=None):
         """
         Send a message to the group specified in `context`.
         The message will be sent as a system message for `author`.
@@ -1748,7 +1748,7 @@ class GoCQHttp(BaseClient):
         set_source_time(msg, context)
         await async_send_messages_to_master(msg)
 
-    def _make_msg_to_master(self, context):
+    def _make_msg_to_master(self, context) -> Message:
         self.logger.debug(repr(context))
         if not getattr(coordinator, "master", None):  # Master Channel not initialized
             raise Exception(context["message"])
@@ -1771,10 +1771,10 @@ class GoCQHttp(BaseClient):
             msg.commands = MessageCommands(context["commands"])
         return msg
 
-    async def async_send_msg_to_master(self, context):
+    async def async_send_msg_to_master(self, context: Dict[str, Any]):
         await async_send_messages_to_master(self._make_msg_to_master(context))
 
-    def send_msg_to_master(self, context):
+    def send_msg_to_master(self, context: Dict[str, Any]) -> None:
         coordinator.send_message(self._make_msg_to_master(context))
 
     # As the old saying goes
@@ -1784,7 +1784,7 @@ class GoCQHttp(BaseClient):
         res = await self.coolq_api_query("get_group_info", group_id=group_id)
         return res
 
-    def send_status(self, status: "Status"):
+    def send_status(self, status: "Status") -> None:
         if isinstance(status, MessageRemoval):
             if not isinstance(status.message.author, SelfChatMember):
                 raise EFBMessageError(("You can only recall your own messages."))
@@ -1804,7 +1804,7 @@ class GoCQHttp(BaseClient):
             raise EFBOperationNotSupported()
         # todo
 
-    async def recall_message(self, message_id):
+    async def recall_message(self, message_id: str):
         await self.coolq_api_query("delete_msg", message_id=message_id)
 
     def process_friend_request(self, result, flag):
@@ -2003,7 +2003,7 @@ class GoCQHttp(BaseClient):
                 return
             await asyncio.sleep(interval)
 
-    def poll(self):
+    def poll(self) -> None:
         asyncio.run(self.check_self_update(run_once=True))
         self.run_instance(
             host=self.client_config["host"],
@@ -2011,7 +2011,7 @@ class GoCQHttp(BaseClient):
             debug=False,
         )
 
-    def stop_polling(self):
+    def stop_polling(self) -> None:
         """
         Gracefully stop the slave, set the flag of `shutdown_event` to
         stop the Hypercorn server and stop the event loop and join the
@@ -2023,7 +2023,7 @@ class GoCQHttp(BaseClient):
         self.loop.call_soon_threadsafe(self.loop.stop)
         self.t.join()
 
-    def _apply_message_sent_patch(self):
+    def _apply_message_sent_patch(self) -> None:
         """
         Apply monkey patch to handle message_sent events from other devices.
         This patches Event.from_payload to handle go-cqhttp's message_sent format.

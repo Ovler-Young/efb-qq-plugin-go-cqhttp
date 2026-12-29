@@ -4,7 +4,7 @@ from typing import TYPE_CHECKING, cast
 
 from efb_qq_slave import QQMessengerChannel
 from ehforwarderbot import Chat
-from ehforwarderbot.chat import GroupChat, PrivateChat, SystemChat
+from ehforwarderbot.chat import ChatMember, GroupChat, PrivateChat, SystemChat
 from ehforwarderbot.types import ChatID
 
 from .Exceptions import CoolQClientException
@@ -14,7 +14,7 @@ if TYPE_CHECKING:
 
 
 class ChatManager:
-    def __init__(self, channel: "QQMessengerChannel"):
+    def __init__(self, channel: "QQMessengerChannel") -> None:
         self.channel: "QQMessengerChannel" = channel
         self.logger: logging.Logger = logging.getLogger(__name__)
 
@@ -68,7 +68,7 @@ class ChatManager:
             uid=ChatID(str(member_uid)),
         )
 
-    async def build_efb_chat_as_group(self, context, update_member=False):
+    async def build_efb_chat_as_group(self, context, update_member: bool = False):
         """
         Should be cached
         """
@@ -98,7 +98,7 @@ class ChatManager:
                     )
         return efb_chat
 
-    def build_efb_chat_as_anonymous_user(self, chat: Chat, context):
+    def build_efb_chat_as_anonymous_user(self, chat: Chat, context) -> ChatMember:
         """
         Build a EFB Member from a QQ group context if it is anonymous, the
         context["anonymous"] should be a dict with keys ["id", "name", "flag"].
@@ -126,7 +126,7 @@ class ChatManager:
             },
         )
 
-    def build_efb_chat_as_system_user(self, context):
+    def build_efb_chat_as_system_user(self, context) -> SystemChat:
         """
         System user only!
         """

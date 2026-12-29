@@ -379,7 +379,7 @@ MESSAGE_PART_VENDOR_KEY = "blueset.telegram.message_part"
 REPLY_TO_VENDOR_KEY = "blueset.telegram.reply_to"
 
 
-def set_source_time(msg: Message, context: dict[str, Any]):
+def set_source_time(msg: Message, context: dict[str, Any]) -> None:
     """Pass on the `source_time` of the event `msg` was made from; events that arrive live have none."""
     if "source_time" in context:
         msg.vendor_specific[SOURCE_TIME_VENDOR_KEY] = context["source_time"]
@@ -843,7 +843,7 @@ def process_quote_text(text, max_length):
     return tgt_text
 
 
-def coolq_text_encode(text: str):
+def coolq_text_encode(text: str) -> str:
     """
     Escape special characters for CQ Code text
     """
@@ -863,7 +863,7 @@ async def download_file_with_limit(
     return await async_get_file_with_limit(download_url, max_bytes=max_bytes, part=part, size=size)
 
 
-def download_user_avatar(uid: str):
+def download_user_avatar(uid: str) -> BinaryIO:
     url = "https://q1.qlogo.cn/g?b=qq&nk={}&s=0".format(uid)
     try:
         return sync_get_file(url)
@@ -872,7 +872,7 @@ def download_user_avatar(uid: str):
         raise
 
 
-def download_group_avatar(uid: str):
+def download_group_avatar(uid: str) -> BinaryIO:
     url = "https://p.qlogo.cn/gh/{}/{}/".format(uid, uid)
     try:
         return sync_get_file(url)
