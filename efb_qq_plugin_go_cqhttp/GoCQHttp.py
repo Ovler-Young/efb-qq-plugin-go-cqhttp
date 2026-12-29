@@ -375,6 +375,8 @@ class GoCQHttp(BaseClient):
                         main_text, messages, _, emoji_list = join_elements(wrapped)
                     for _, forwarded in messages:
                         forwarded.vendor_specific.pop(QQ_STICKER_VENDOR_KEY, None)
+                        if forwarded.type in (MsgType.Image, MsgType.Animation, MsgType.Video):
+                            forwarded.vendor_specific[MESSAGE_PART_VENDOR_KEY] = {"rich": True}
                 except Exception as e:
                     self.logger.warning(f"Failed to fetch forwarded message {msg_data.get('id')}: {e!r}")
                     return "[合并转发消息无法获取]", [], [], []

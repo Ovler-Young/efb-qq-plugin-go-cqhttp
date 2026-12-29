@@ -241,7 +241,7 @@ class MessagePartsTest(unittest.IsolatedAsyncioTestCase):
             return [node("bob", [text(filler), *pictures], **times), node("carol", [text("&🙂")], **times)]
 
         times = len(" [2025-12-24 00:00:00]") * 2
-        for pictures, limit in (([], 4096), ([PICTURE], 1024), ([PICTURE, PICTURE], 32768)):
+        for pictures, limit in (([], 4096), ([PICTURE], 32768), ([PICTURE, PICTURE], 32768)):
             empty = "\n".join(part.text for part in await self.deliver([FORWARD], record("")))
             # "&" is escaped as "&amp;" and the emoji counts twice.
             room = limit - 1 - MASTER_HEADER_LENGTH - times - len(empty) - 5
@@ -254,17 +254,34 @@ class MessagePartsTest(unittest.IsolatedAsyncioTestCase):
                         [str(part).replace(" [2025-12-24 00:00:00]", "") for part in parts], [*map(str, without)]
                     )
 
-    async def test_pictures_apart_have_the_room_of_one_picture_each(self):
+    async def test_only_the_pictures_of_a_forward_are_marked_as_rich(self):
+        dice = {"type": "dice", "data": {"value": 1}}
+        for length in (1, 2000):
+            with self.subTest(length=length):
+                content = [text("x" * length), PICTURE, dice]
+                parts = await self.deliver([FORWARD], [node("bob", content, time=MIDNIGHT)])
+                self.assertIn("bob [2025-12-24 00:00:00]", parts[0].text)
+                self.assertEqual(
+                    [part.vendor_specific[PART_KEY] for part in parts],
+                    [
+                        {"id": 7, "number": 1, "total": 4},
+                        {"rich": True, "id": 7, "number": 2, "total": 4},
+                        {"id": 7, "number": 3, "total": 4},
+                        {"id": 7, "number": 4, "total": 4},
+                    ],
+                )
+
+    async def test_text_apart_from_the_picture_has_the_room_of_a_text(self):
         card = {"type": "share", "data": {"url": "https://example.com"}}
         for between, timed in (([], True), ([card], False)):
             with self.subTest(between=between):
-                content = [PICTURE, *between, PICTURE, text("x" * 1000)]
+                content = [PICTURE, *between, text("x" * 4000)]
                 parts = await self.deliver([FORWARD], [node("bob", content, time=MIDNIGHT)])
                 self.assertEqual("2025-12-24" in parts[0].text, timed)
 
     async def test_a_picture_with_its_own_text_does_not_count_for_the_others(self):
         card = {"type": "json", "data": {}}
-        cases = (([card], 1000, True), ([PICTURE, card], 1000, False), ([card, card], 4000, False))
+        cases = (([card], 1000, True), ([PICTURE, card], 4000, True), ([card, card], 4000, False))
         with patch.object(self.client.msg_decorator, "qq_json_wrapper", captioned_card):
             for pictures, length, timed in cases:
                 with self.subTest(pictures=pictures):
