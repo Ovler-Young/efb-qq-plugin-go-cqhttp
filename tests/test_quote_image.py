@@ -58,6 +58,16 @@ class QuotedImageTest(unittest.IsolatedAsyncioTestCase):
         text = await self.deliver({"qq": 20002, "text": f"look {IMAGE_CODE} here"})
         self.assert_quote_has_placeholder(text)
 
+    async def test_quoted_picture_is_named_and_counted(self):
+        original = {
+            "sender": {"user_id": 20002},
+            "message": [{"type": "reply", "data": {"id": "1"}}, {"type": "image", "data": {"file": "a.image"}}],
+        }
+        text = await self.deliver({"id": "99"}, original)
+        head = "「alice（alice）：[Image]」\n- - - - - - - - - - - - - - -\n"
+        self.assertEqual(text, head + "seen")
+        self.assertEqual(self.sent[0].vendor_specific["blueset.telegram.quoted_head"], len(head))
+
     async def test_quote_fetched_by_message_id(self):
         original = {"sender": {"user_id": 20002}, "raw_message": f"look {IMAGE_CODE} here"}
         text = await self.deliver({"id": "99"}, original)

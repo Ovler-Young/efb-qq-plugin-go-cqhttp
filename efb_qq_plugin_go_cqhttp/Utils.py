@@ -378,6 +378,31 @@ MESSAGE_PART_VENDOR_KEY = "blueset.telegram.message_part"
 # Telegram master. The text quotes that message already; with a `target`, Telegram would show the reply a second time.
 REPLY_TO_VENDOR_KEY = "blueset.telegram.reply_to"
 
+# On the message whose text starts with that quote: how many characters the quote takes. The master replies in
+# Telegram and leaves the quote out where it shows the answered message.
+QUOTED_HEAD_VENDOR_KEY = "blueset.telegram.quoted_head"
+
+# What a quoted message shows in the place of each segment that is not text, face or mention.
+_QUOTED_SEGMENTS = {
+    "image": "[Image]",
+    "record": "[Voice]",
+    "video": "[Video]",
+    "file": "[File]",
+    "forward": "[Forwarded messages]",
+    "mface": "[Sticker]",
+    "json": "[Card]",
+    "xml": "[Card]",
+}
+
+
+def quoted_segment(kind: str, data: dict[str, Any]) -> str:
+    """The placeholder for a segment of a quoted message."""
+    if kind == "face" and data.get("type") == "sticker":
+        return "[Sticker]"
+    if kind == "face":
+        return qq_emoji_list.get(int(data["id"]), "\u2753")  # ❓
+    return _QUOTED_SEGMENTS.get(kind, f"[{kind}]")
+
 
 def set_source_time(msg: Message, context: dict[str, Any]) -> None:
     """Pass on the `source_time` of the event `msg` was made from; events that arrive live have none."""
