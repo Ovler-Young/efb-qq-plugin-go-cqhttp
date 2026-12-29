@@ -11,7 +11,7 @@ import urllib.parse
 from collections.abc import Awaitable, Callable
 from contextvars import ContextVar
 from pathlib import Path
-from typing import IO, Any, Dict, Optional
+from typing import Any, BinaryIO, Dict, Optional, Union, cast
 
 import httpx
 import pydub
@@ -379,7 +379,7 @@ MESSAGE_PART_VENDOR_KEY = "blueset.telegram.message_part"
 REPLY_TO_VENDOR_KEY = "blueset.telegram.reply_to"
 
 
-def set_source_time(msg: Message, context: dict[str, Any]):
+def set_source_time(msg: Message, context: dict[str, Any]) -> None:
     """Pass on the `source_time` of the event `msg` was made from; events that arrive live have none."""
     if "source_time" in context:
         msg.vendor_specific[SOURCE_TIME_VENDOR_KEY] = context["source_time"]
@@ -439,7 +439,7 @@ BROWSER_HEADERS = {
 }
 
 # Headers for all downloads of the running task and their retries. None, for our own server, leaves httpx's own.
-download_headers = ContextVar("download_headers", default=BROWSER_HEADERS)
+download_headers: ContextVar[Optional[Dict[str, str]]] = ContextVar("download_headers", default=BROWSER_HEADERS)
 
 
 def normalize_qq_download_url(url: str) -> str:
@@ -465,11 +465,11 @@ def normalize_qq_download_url(url: str) -> str:
     return url
 
 
-async def async_get_file(url: str) -> IO:
+async def async_get_file(url: str) -> BinaryIO:
     # Normalize URL to use NTQQ domain for better connectivity
     url = normalize_qq_download_url(url)
 
-    temp_file = tempfile.NamedTemporaryFile()
+    temp_file = cast(BinaryIO, tempfile.NamedTemporaryFile())  # the wrapper passes everything on to a binary file
     try:
         async with httpx.AsyncClient(headers=download_headers.get()) as client:
             resp = await client.get(url)
@@ -579,12 +579,12 @@ async def async_get_file_with_limit(
     max_bytes: Optional[int] = None,
     errcount: int = 0,
     *,
-    headers: Optional[dict] = None,
+    headers: Optional[Dict[str, str]] = None,
     part: Optional[Path] = None,
     size: Optional[int] = None,
     _normalize: bool = True,
     _single: bool = False,
-) -> IO:
+) -> BinaryIO:
     """
     Stream download a file with an optional byte ceiling.
     Raises DownloadTooLargeError if Content-Length > max_bytes or streamed bytes exceed max_bytes.
@@ -611,7 +611,9 @@ async def async_get_file_with_limit(
             url = normalized_url
 
     try:
-        temp_file = open(part, "ab+") if part else tempfile.NamedTemporaryFile()  # noqa: ASYNC230, SIM115 - returned
+        temp_file = (
+            open(part, "ab+") if part else cast(BinaryIO, tempfile.NamedTemporaryFile())
+        )  # noqa: ASYNC230, SIM115 - returned
     except OSError as e:  # a full disk, for example
         download_error.set(repr(e))
         raise
@@ -631,6 +633,7 @@ async def async_get_file_with_limit(
         extensions = {"sni_hostname": _QQ_MEDIA_HOST} if use_cdn_ip else None
         async with httpx.AsyncClient(timeout=timeout, headers=download_headers.get()) as client:
             async with client.stream("GET", url, headers=headers, extensions=extensions) as resp:
+                # pyrefly: ignore[unsupported-operation]  # only a part keeps bytes, and its caller gives the size
                 if kept and resp.headers.get("Content-Range") != f"bytes {kept}-{size - 1}/{size}":
                     # Not the rest of this file: the server starts over, has another file or refuses to go on.
                     temp_file.truncate(0)
@@ -660,7 +663,7 @@ async def async_get_file_with_limit(
                 if temp_file.seek(0, 2) <= 0:
                     raise EOFError("File downloaded is Empty")
                 temp_file.seek(0)
-        temp_file.downloaded_url = url
+        temp_file.downloaded_url = url  # pyrefly: ignore[missing-attribute]  # read by qq_image_wrapper with getattr
     except httpx.HTTPStatusError as e:
         download_error.set(failure_reason(f"HTTP {e.response.status_code}", url))
         if _single or (e.response.status_code == 404 and retry_url == url):
@@ -737,7 +740,7 @@ def image_md5(url: str, file_name: Optional[str] = None) -> Optional[str]:
     return match.group(1).upper() if match else None
 
 
-def _file_md5(file_obj: IO) -> str:
+def _file_md5(file_obj: BinaryIO) -> str:
     digest = hashlib.md5()
     file_obj.seek(0)
     for chunk in iter(lambda: file_obj.read(1024 * 1024), b""):
@@ -746,14 +749,14 @@ def _file_md5(file_obj: IO) -> str:
     return digest.hexdigest().upper()
 
 
-def md5_of_file(path: str) -> str:
+def md5_of_file(path: Union[str, Path]) -> str:
     with open(path, "rb") as file_obj:
         return _file_md5(file_obj).lower()
 
 
 async def retry_image_by_md5(
     url: str, file_name: Optional[str] = None, max_bytes: Optional[int] = None
-) -> Optional[IO]:
+) -> Optional[BinaryIO]:
     """Try a failed image once more at gchatpic_new/0/0-0-<MD5>, which needs only the image MD5.
 
     Older group images whose own URL answers 400 (download?appid=1407&fileid=<number>) still download there.
@@ -779,10 +782,10 @@ async def retry_image_by_md5(
     return None
 
 
-def sync_get_file(url: str) -> IO:
+def sync_get_file(url: str) -> BinaryIO:
     url = normalize_qq_download_url(url)
 
-    temp_file = tempfile.NamedTemporaryFile()
+    temp_file = cast(BinaryIO, tempfile.NamedTemporaryFile())
     try:
         resp = httpx.get(url, headers=BROWSER_HEADERS)
         temp_file.write(resp.content)
@@ -795,7 +798,7 @@ def sync_get_file(url: str) -> IO:
     return temp_file
 
 
-async def cq_get_image(image_link: str, max_bytes: Optional[int] = None) -> Optional[IO]:
+async def cq_get_image(image_link: str, max_bytes: Optional[int] = None) -> Optional[BinaryIO]:
     """
     Download image from QQ with optional size limit.
     """
@@ -822,7 +825,7 @@ async def async_send_messages_to_master(msg: Message):
             msg.file.close()
 
 
-def process_quote_text(text, max_length):
+def process_quote_text(text: str, max_length: int):
     """
     Simple wrapper for processing quoted text
     """
@@ -840,7 +843,7 @@ def process_quote_text(text, max_length):
     return tgt_text
 
 
-def coolq_text_encode(text: str):
+def coolq_text_encode(text: str) -> str:
     """
     Escape special characters for CQ Code text
     """
@@ -853,14 +856,14 @@ def coolq_text_encode(text: str):
 
 async def download_file_with_limit(
     download_url: str, max_bytes: Optional[int], part: Optional[Path] = None, size: Optional[int] = None
-) -> IO:
+) -> BinaryIO:
     """
     Download with size ceiling; raises DownloadTooLargeError on exceed, or other exceptions on error.
     """
     return await async_get_file_with_limit(download_url, max_bytes=max_bytes, part=part, size=size)
 
 
-def download_user_avatar(uid: str):
+def download_user_avatar(uid: str) -> BinaryIO:
     url = "https://q1.qlogo.cn/g?b=qq&nk={}&s=0".format(uid)
     try:
         return sync_get_file(url)
@@ -869,7 +872,7 @@ def download_user_avatar(uid: str):
         raise
 
 
-def download_group_avatar(uid: str):
+def download_group_avatar(uid: str) -> BinaryIO:
     url = "https://p.qlogo.cn/gh/{}/{}/".format(uid, uid)
     try:
         return sync_get_file(url)
@@ -894,13 +897,17 @@ async def download_voice(voice_url: str):
                     check=True,
                     timeout=_SILK_DECODE_SECONDS,
                 )
-                audio_file = tempfile.NamedTemporaryFile()
-                audio_segment = await asyncio.to_thread(
-                    pydub.AudioSegment.from_raw,
-                    file=pcm_file,
-                    sample_width=2,
-                    frame_rate=24000,
-                    channels=1,
+                audio_file = cast(BinaryIO, tempfile.NamedTemporaryFile())
+                # pydub has no types, and from what it decorates from_raw with a generator is inferred.
+                audio_segment = cast(
+                    pydub.AudioSegment,
+                    await asyncio.to_thread(
+                        pydub.AudioSegment.from_raw,
+                        file=pcm_file,
+                        sample_width=2,
+                        frame_rate=24000,
+                        channels=1,
+                    ),
                 )
                 await asyncio.to_thread(
                     audio_segment.export,

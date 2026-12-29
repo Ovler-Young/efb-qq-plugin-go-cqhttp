@@ -78,3 +78,15 @@ efb-qq-plugin-go-cqhttp 是 efb-qq-slave 的插件，需要配合 efb-qq-slave �
            qrcode_path: /path/to/qrcode.png  # 可选。go-cqhttp 工作目录中 qrcode.png 的绝对路径，两者须在同一台机器上。QQ 或 QQ 空间需要登录时，二维码会发送到主端，更换后自动更新；QQ 还要求验证码、短信或设备验证时也会发送，回复那条消息即可作答（需使用 Ovler-Young/go-cqhttp 的 new 分支）
 
 3. 启动 ``ehforwarderbot``，大功告成！
+
+开发
+----
+
+开发环境由 `uv <https://docs.astral.sh/uv/>`__ 管理，使用 Python 3.10：
+
+.. code:: bash
+
+    uv sync
+    uv run pytest
+    uv run pyrefly check
+    uvx pre-commit run --all-files
