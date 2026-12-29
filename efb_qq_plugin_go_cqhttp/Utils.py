@@ -11,7 +11,7 @@ import urllib.parse
 from collections.abc import Awaitable, Callable
 from contextvars import ContextVar
 from pathlib import Path
-from typing import Any, BinaryIO, Dict, Optional, cast
+from typing import Any, BinaryIO, Dict, Optional, Union, cast
 
 import httpx
 import pydub
@@ -579,7 +579,7 @@ async def async_get_file_with_limit(
     max_bytes: Optional[int] = None,
     errcount: int = 0,
     *,
-    headers: Optional[dict] = None,
+    headers: Optional[Dict[str, str]] = None,
     part: Optional[Path] = None,
     size: Optional[int] = None,
     _normalize: bool = True,
@@ -749,7 +749,7 @@ def _file_md5(file_obj: BinaryIO) -> str:
     return digest.hexdigest().upper()
 
 
-def md5_of_file(path: str) -> str:
+def md5_of_file(path: Union[str, Path]) -> str:
     with open(path, "rb") as file_obj:
         return _file_md5(file_obj).lower()
 
@@ -825,7 +825,7 @@ async def async_send_messages_to_master(msg: Message):
             msg.file.close()
 
 
-def process_quote_text(text, max_length):
+def process_quote_text(text: str, max_length: int):
     """
     Simple wrapper for processing quoted text
     """

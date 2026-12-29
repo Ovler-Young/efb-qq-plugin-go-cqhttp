@@ -1,6 +1,6 @@
 import contextlib
 import logging
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING, Any, Dict, cast
 
 from efb_qq_slave import QQMessengerChannel
 from ehforwarderbot import Chat
@@ -26,7 +26,7 @@ class ChatManager:
             channel=self.channel, uid=ChatID("__error_chat__"), name="Chat Missing"
         )
 
-    async def build_efb_chat_as_private(self, context):
+    async def build_efb_chat_as_private(self, context: Dict[str, Any]):
         """
         Build a EFB PrivateChat from a QQ context.
 
@@ -36,7 +36,7 @@ class ChatManager:
 
         uid = context["user_id"]
         if "sender" not in context or "nickname" not in context["sender"]:
-            i: dict = await self.channel.QQClient.get_stranger_info(uid)
+            i: Dict[str, Any] = await self.channel.QQClient.get_stranger_info(uid)
             chat_name = ""
             if i:
                 chat_name = i["nickname"]
@@ -50,13 +50,13 @@ class ChatManager:
         )
         return efb_chat
 
-    async def build_or_get_efb_member(self, chat: Chat, context):
+    async def build_or_get_efb_member(self, chat: Chat, context: Dict[str, Any]):
         member_uid = context["user_id"]
         with contextlib.suppress(KeyError):
             return chat.get_member(ChatID(str(member_uid)))
         chat_name = ""
         if "nickname" not in context:
-            i: dict = await self.channel.QQClient.get_stranger_info(member_uid)
+            i: Dict[str, Any] = await self.channel.QQClient.get_stranger_info(member_uid)
             chat_name = ""
             if i:
                 chat_name = i["nickname"]
@@ -68,7 +68,7 @@ class ChatManager:
             uid=ChatID(str(member_uid)),
         )
 
-    async def build_efb_chat_as_group(self, context, update_member: bool = False):
+    async def build_efb_chat_as_group(self, context: Dict[str, Any], update_member: bool = False):
         """
         Should be cached
         """
@@ -86,7 +86,9 @@ class ChatManager:
                 # efb-qq-slave types the client as its base class, which has no remarks; this plugin's client has.
                 get_remark = cast("GoCQHttp", self.channel.QQClient).get_friend_remark
                 try:
-                    remarks = {member["user_id"]: await get_remark(member["user_id"]) for member in members}
+                    remarks: Dict[int, Any] = {
+                        member["user_id"]: await get_remark(member["user_id"]) for member in members
+                    }
                 except CoolQClientException as e:
                     self.logger.warning("Failed to load the friend remarks for group %s: %s", chat_uid, e)
                     remarks = {}
@@ -98,7 +100,7 @@ class ChatManager:
                     )
         return efb_chat
 
-    def build_efb_chat_as_anonymous_user(self, chat: Chat, context) -> ChatMember:
+    def build_efb_chat_as_anonymous_user(self, chat: Chat, context: Dict[str, Any]) -> ChatMember:
         """
         Build a EFB Member from a QQ group context if it is anonymous, the
         context["anonymous"] should be a dict with keys ["id", "name", "flag"].
@@ -126,7 +128,7 @@ class ChatManager:
             },
         )
 
-    def build_efb_chat_as_system_user(self, context) -> SystemChat:
+    def build_efb_chat_as_system_user(self, context: Dict[str, Any]) -> SystemChat:
         """
         System user only!
         """

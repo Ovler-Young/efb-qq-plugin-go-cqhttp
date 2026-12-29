@@ -11,11 +11,24 @@ from datetime import datetime, timedelta, timezone
 from itertools import groupby
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlparse
-from typing import TYPE_CHECKING, BinaryIO, Optional, cast
+from typing import (
+    TYPE_CHECKING,
+    Any,
+    BinaryIO,
+    Dict,
+    List,
+    Optional,
+    Sequence,
+    Tuple,
+    TypedDict,
+    Union,
+    cast,
+)
 
 import httpx
 import magic
 from ehforwarderbot import Chat, Message, MsgType, coordinator
+from ehforwarderbot.chat import ChatMember
 from ehforwarderbot.message import Substitutions
 from ehforwarderbot.middleware import Middleware
 from PIL import Image
@@ -107,6 +120,23 @@ ZONE_FACES = (
 # fmt: on
 
 
+class _Media(TypedDict):
+    type: str  # "image" or "video"
+    url: str
+    id: str
+
+
+class MediaItem(_Media, total=False):
+    """A picture or video of a group album upload or a QQ Zone post, as far as it is not downloaded yet."""
+
+    headers: Optional[Dict[str, str]]  # only on a file of a stored QQ Zone post
+
+
+class DownloadedFile(TypedDict):
+    file: BinaryIO
+    filename: str
+
+
 def _apng_to_gif(path: "str | Path") -> "BinaryIO | None":
     """Return a looping GIF with the frames of the animated PNG at `path`, or None if it is not animated."""
     with Image.open(path) as apng:
@@ -136,7 +166,7 @@ def _is_qq_url(url: str) -> bool:
     return parts.scheme in ("http", "https") and parts.netloc.lower().endswith((".qq.com", ".qpic.cn"))
 
 
-def _zone_post_link(meta: dict) -> str:
+def _zone_post_link(meta: Dict[str, Any]) -> str:
     """The address of the public page of the post on a QQ Zone card."""
     query = parse_qs(urlparse(meta.get("pcJumpUrl") or meta["jumpUrl"]).query)
     post = query.get("i", [""])[0]  # not on every card; the page opens without it
@@ -147,7 +177,7 @@ def _zone_post_link(meta: dict) -> str:
     return f"https://mobile.qzone.qq.com/l?a=311&i={post}&sharetag={tag}&u={uin}&sg=84&g=1502"
 
 
-async def _read_zone_post(link: str) -> dict:
+async def _read_zone_post(link: str) -> Dict[str, Any]:
     """The post on the public page at `link`, read without a login."""
     accept = (  # what the same browser sends when it opens a page
         "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8,"
@@ -167,7 +197,7 @@ async def _read_zone_post(link: str) -> dict:
     return answer["data"]
 
 
-def _zone_token_text(token: "re.Match") -> str:
+def _zone_token_text(token: "re.Match[str]") -> str:
     """A face, mention or link of a QQ Zone post as plain text."""
     if token["face"]:
         code = int(token["face"])
@@ -185,10 +215,12 @@ def _zone_token_text(token: "re.Match") -> str:
     return url if label == url else f"{label} {url}"
 
 
-def _zone_post_content(post: dict) -> "tuple[str, list[dict]]":
+def _zone_post_content(post: Dict[str, Any]) -> Tuple[str, List[MediaItem]]:
     """The text of a QQ Zone post, and its pictures and videos. A repost is followed by the original."""
     time = datetime.fromtimestamp(post["cell_comm"]["time"], timezone(timedelta(hours=8)))
-    texts, blocks, items = [], [], []
+    texts: List[str] = []
+    blocks: List[str] = []
+    items: List[MediaItem] = []
     for part in filter(None, (post, post.get("cell_original"))):
         name = ((part.get("cell_userinfo") or {}).get("user") or {}).get("nickname", "")
         texts.append(ZONE_TOKEN.sub(_zone_token_text, (part.get("cell_summary") or {}).get("summary") or ""))
@@ -210,7 +242,7 @@ def _zone_mirror() -> Middleware | None:
     return next((each for each in coordinator.middlewares if each.middleware_id == "qzone.mirror"), None)
 
 
-def _stored_zone_post(uin: int, post_id: str) -> "tuple[str, list[dict]] | None":
+def _stored_zone_post(uin: int, post_id: str) -> Optional[Tuple[str, List[MediaItem]]]:
     """Text and files of a QQ Zone post in the store of the QQ Zone mirror; None if it is not there.
     The `headers` of a file are those for reading it from the mirror's own server, or None if it is not on that."""
     mirror = _zone_mirror()
@@ -231,7 +263,7 @@ class QQMsgProcessor:
     def __init__(self, instance: "GoCQHttp") -> None:
         self.inst = instance
 
-    async def qq_image_wrapper(self, data, _: Optional[Chat] = None):
+    async def qq_image_wrapper(self, data: Dict[str, Any], _: Optional[Chat] = None):
         efb_msg = Message()
         if "url" not in data:
             efb_msg.type = MsgType.Text
@@ -316,7 +348,7 @@ class QQMsgProcessor:
             return False
         return bool(row and row.file_id)
 
-    async def qq_mface_wrapper(self, data, chat: Optional[Chat] = None):
+    async def qq_mface_wrapper(self, data: Dict[str, Any], chat: Optional[Chat] = None):
         """Market face as a marked picture, as its name and the picture's URL if that fails, or as a saved one's name."""
         emoji_id = str(data.get("emoji_id", "mface"))
         url = data.get("url", "")
@@ -342,7 +374,7 @@ class QQMsgProcessor:
         }
         return [efb_msg]
 
-    async def qq_sticker_face_wrapper(self, data, chat: Optional[Chat] = None):
+    async def qq_sticker_face_wrapper(self, data: Dict[str, Any], chat: Optional[Chat] = None) -> List[Message]:
         """Big face as an animation, or a picture when it has no animation; empty list when it cannot be had."""
         face_id = int(data["id"])
         for kind in ("apng", "png"):
@@ -367,7 +399,7 @@ class QQMsgProcessor:
                 picture.type = MsgType.Animation
         return [picture]
 
-    async def qq_record_wrapper(self, data, _: Optional[Chat] = None):  # Experimental!
+    async def qq_record_wrapper(self, data: Dict[str, Any], _: Optional[Chat] = None):  # Experimental!
         no_sound = Message(type=MsgType.Text, text="[QQ did not provide the sound of this voice message]")
         url = data.get("url") or ""
         if not url.startswith(("http://", "https://")) or "." not in url:
@@ -385,7 +417,12 @@ class QQMsgProcessor:
             return [no_sound]
         return [Message(type=MsgType.Audio, file=file, path=file.name, mime=mime)]
 
-    def qq_text_simple_wrapper(self, text: str, ats: dict, emoji_list=None) -> Message:
+    def qq_text_simple_wrapper(
+        self,
+        text: str,
+        ats: Dict[Tuple[int, int], Union[Chat, ChatMember]],
+        emoji_list: Optional[List[Tuple[int, int, str]]] = None,
+    ) -> Message:
         # This cute function only accepts string!
         efb_msg = Message()
         efb_msg.type = MsgType.Text
@@ -397,13 +434,19 @@ class QQMsgProcessor:
             efb_msg.vendor_specific[CUSTOM_EMOJI_VENDOR_KEY] = list(emoji_list)
         return efb_msg
 
-    def qq_text_cut_wrapper(self, text: str, messages: list, ats: dict, emoji_list: list) -> list[Message]:
+    def qq_text_cut_wrapper(
+        self,
+        text: str,
+        messages: List[Tuple[int, Message]],
+        ats: Dict[Tuple[int, int], Union[Chat, ChatMember]],
+        emoji_list: List[Tuple[int, int, str]],
+    ) -> list[Message]:
         """
         Cut `text` at the (position, message) pairs in `messages`, and return the pieces and the messages in order.
 
         A piece next to a message is left out if it is only white space.
         """
-        parts = []
+        parts: List[Message] = []
         start = 0
         for position, message in [*messages, (len(text), None)]:
             piece = text[start:position]
@@ -416,7 +459,7 @@ class QQMsgProcessor:
             start = position
         return parts
 
-    def fits_telegram(self, parts: list) -> bool:
+    def fits_telegram(self, parts: List[Message]) -> bool:
         """
         Whether the master can show `parts` without splitting or shortening them because of their text.
 
@@ -437,10 +480,10 @@ class QQMsgProcessor:
                 return False
         return True
 
-    def coolq_code_at_wrapper(self, uid):
+    def coolq_code_at_wrapper(self, uid: str):
         return "[CQ:at,qq={}]".format(uid)
 
-    def coolq_code_image_wrapper(self, file, file_path, sticker: bool = False) -> str:
+    def coolq_code_image_wrapper(self, file: BinaryIO, file_path: Union[str, Path, None], sticker: bool = False) -> str:
         if file.closed:
             file = open(file.name, "rb")
         encoded_string = base64.b64encode(file.read())
@@ -449,7 +492,7 @@ class QQMsgProcessor:
         mark = "subType=1," if sticker else ""  # 1 is a saved custom face, see QQ_STICKER_SUBTYPES
         return "[CQ:image,{}file=base64://{}]".format(mark, encoded_string.decode())
 
-    def coolq_voice_image_wrapper(self, file, file_path) -> str:
+    def coolq_voice_image_wrapper(self, file: BinaryIO, file_path: Union[str, Path, None]) -> str:
         if file.closed:
             file = open(file.name, "rb")
         encoded_string = base64.b64encode(file.read())
@@ -457,7 +500,7 @@ class QQMsgProcessor:
         # there's no need to escape the special characters
         return "[CQ:record,file=base64://{}]".format(encoded_string.decode())
 
-    async def qq_file_after_wrapper(self, data):
+    async def qq_file_after_wrapper(self, data: DownloadedFile):
         efb_msg = Message()
         efb_msg.file = data["file"]
         efb_msg.type = MsgType.File
@@ -469,18 +512,19 @@ class QQMsgProcessor:
         efb_msg.filename = data["filename"]
         return efb_msg
 
-    def qq_xml_wrapper(self, data, _: Optional[Chat] = None) -> list[Message]:
+    def qq_xml_wrapper(self, data: Dict[str, Any], _: Optional[Chat] = None) -> list[Message]:
         efb_msg = Message()
         efb_msg.type = MsgType.Text
         efb_msg.text = data["data"]
         return [efb_msg]
 
-    async def _album_upload_items(self, group, album, batch, count: int):
+    async def _album_upload_items(self, group: str, album: str, batch: str, count: int) -> List[MediaItem]:
         """What QQ lists of a group album upload. Right after the card the last pictures can still be missing, so the list
         is read again until it has `count` of them (0 if that is not known) or the time is up."""
         loop = asyncio.get_running_loop()
         deadline = loop.time() + ALBUM_LIST_TIMEOUT
-        items, error = [], None
+        items: List[MediaItem] = []
+        error: Optional[Exception] = None
         while True:
             try:
                 query = self.inst.coolq_api_query(
@@ -504,13 +548,19 @@ class QQMsgProcessor:
                 return items
             await asyncio.sleep(ALBUM_LIST_PAUSE)
 
-    async def _download_media(self, items, pictures, reasons, headers: dict[str, str] = BROWSER_HEADERS):
+    async def _download_media(
+        self,
+        items: Sequence[MediaItem],
+        pictures: Dict[int, Message],
+        reasons: set[str],
+        headers: dict[str, str] = BROWSER_HEADERS,
+    ):
         """Download pictures and videos, four at once. Each goes into `pictures` under its number as soon as it is
         there, so that it is not lost when the time is up. Why one failed goes into `reasons`. `headers` are those for
         QQ's servers; the QQ Zone mirror's own server does not get them."""
         slots = asyncio.Semaphore(4)
 
-        async def fetch(number: int, item):
+        async def fetch(number: int, item: MediaItem):
             download_headers.set(headers if item.get("headers") is None else None)
             async with slots:
                 if "headers" in item:
@@ -529,7 +579,7 @@ class QQMsgProcessor:
         if errors:
             raise errors[0]
 
-    async def _stored_file(self, item):
+    async def _stored_file(self, item: MediaItem) -> Optional[Message]:
         """A picture or video of a stored QQ Zone post; None if it is not there at the first try."""
         limit = getattr(self.inst, "file_size_limit_bytes", None)
         try:
@@ -545,7 +595,7 @@ class QQMsgProcessor:
         kind = MsgType.Video if item["type"] == "video" else MsgType.Animation if "gif" in mime else MsgType.Image
         return Message(type=kind, file=file, path=file.name, mime=mime, filename=f"{item['id']}.{mime.split('/')[1]}")
 
-    async def _album_upload_pictures(self, feed, chat: Chat | None):
+    async def _album_upload_pictures(self, feed: Dict[str, Any], chat: Chat | None) -> List[Message]:
         """The pictures and videos of a group album upload in album order, as far as they can be had in time."""
         query = parse_qs(urlparse(feed.get("jumpUrl", "")).query)
         group, album, batch = (query.get(key, [""])[0] for key in ("groupid", "albumid", "batchid"))
@@ -554,7 +604,7 @@ class QQMsgProcessor:
             return []
         stated = re.search(r"\d+", feed.get("forwardMessage", ""))
         count = int(stated[0]) if stated else 0
-        pictures = {}
+        pictures: Dict[int, Message] = {}
 
         async def read():
             await self._download_media(await self._album_upload_items(group, album, batch, count), pictures, set())
@@ -565,7 +615,7 @@ class QQMsgProcessor:
             self.logger.warning("Group album upload %s: %d pictures, then %r", batch, len(pictures), e)
         return [pictures[number] for number in sorted(pictures)]
 
-    async def _group_album_messages(self, meta, pictures=None):
+    async def _group_album_messages(self, meta: Dict[str, Any], pictures: Optional[List[Message]] = None):
         """`pictures` is None if the card is not about an upload, and empty if there is at most a cover to show."""
         title = meta["title"]
         if meta.get("desc"):
@@ -581,18 +631,21 @@ class QQMsgProcessor:
                 message.vendor_specific[MESSAGE_PART_VENDOR_KEY] = {"rich": True}
         return await self._name_by_md5(messages)
 
-    async def _name_by_md5(self, messages):
+    async def _name_by_md5(self, messages: List[Message]):
         for message in messages:
             if message.type in (MsgType.Image, MsgType.Animation):
                 # The form QQ gives the pictures of a message. The image fallback middleware takes the MD5 from it.
+                assert message.path is not None and message.mime is not None  # a picture has both
                 md5 = await asyncio.to_thread(md5_of_file, message.path)
                 message.filename = f"{md5}.image.{message.mime.split('/')[1]}"
         return messages
 
-    async def _zone_post_from_store(self, link: str):
+    async def _zone_post_from_store(self, link: str) -> Tuple[str, Dict[int, Message]]:
         """The text of the post at `link`, and its pictures and videos by number, as the QQ Zone mirror has it stored.
         Both are empty if it is not there or one of its files cannot be had."""
-        text, pictures, reasons = "", {}, set()
+        text = ""
+        pictures: Dict[int, Message] = {}
+        reasons: set[str] = set()
         query = parse_qs(urlparse(link).query)
         if "i" not in query:
             return text, pictures
@@ -612,10 +665,11 @@ class QQMsgProcessor:
             return text, pictures
         self.logger.warning("QQ Zone post %s not taken from the store, %s", query["i"][0], ", ".join(sorted(reasons)))
         for picture in pictures.values():
+            assert picture.file is not None  # only what has a file is collected
             picture.file.close()
         return "", {}
 
-    async def _keep_zone_post(self, page, link: str):
+    async def _keep_zone_post(self, page: Dict[str, Any], link: str):
         """Give the post on the page at `link` to the QQ Zone mirror, which then has it stored for the next share."""
         try:
             if keep := getattr(_zone_mirror(), "keep_shared_post", None):
@@ -626,9 +680,13 @@ class QQMsgProcessor:
             post = parse_qs(urlparse(link).query).get("i", ["without an id"])[0]
             self.logger.warning("QQ Zone post %s not kept in the store, %s", post, type(e).__name__)
 
-    async def _zone_post_messages(self, meta):
+    async def _zone_post_messages(self, meta: Dict[str, Any]) -> List[Message]:
         """The post on a QQ Zone card: its whole text, then its pictures and videos. Empty if it cannot be read."""
-        link, page, text, items, pictures, reasons = "", None, "", [], {}, set()
+        link, text = "", ""
+        page: Optional[Dict[str, Any]] = None
+        items: List[MediaItem] = []
+        pictures: Dict[int, Message] = {}
+        reasons: set[str] = set()
 
         async def read():
             nonlocal page, text, items
@@ -659,7 +717,9 @@ class QQMsgProcessor:
         message = Message(type=MsgType.Text, text=f"{text}\n\n{link}")
         return await self._name_by_md5([message, *(pictures[number] for number in sorted(pictures))])
 
-    async def _preview_card_messages(self, tag, title, preview, link, pictures=None):
+    async def _preview_card_messages(
+        self, tag: str, title: str, preview: str, link: str, pictures: Optional[List[Message]] = None
+    ):
         caption = f"【{tag}】\n\n{title}"
         text = "\n\n".join(filter(None, (caption, link)))
         if pictures:
@@ -678,7 +738,7 @@ class QQMsgProcessor:
         urls = "\n".join(filter(None, (preview, link)))
         return [Message(type=MsgType.Text, text="\n\n".join(filter(None, (caption, urls))))]
 
-    async def qq_json_wrapper(self, data, chat: Optional[Chat] = None):
+    async def qq_json_wrapper(self, data: Dict[str, Any], chat: Optional[Chat] = None):
         efb_msg = Message()
         efb_msg.type = MsgType.Text
         efb_msg.text = data["data"]
@@ -960,7 +1020,7 @@ class QQMsgProcessor:
 
         return [efb_msg]
 
-    async def qq_video_wrapper(self, data, _: Optional[Chat] = None):
+    async def qq_video_wrapper(self, data: Dict[str, Any], _: Optional[Chat] = None):
         limit = getattr(self.inst, "file_size_limit_bytes", None)
         efb_msg = Message()
         try:
@@ -986,22 +1046,22 @@ class QQMsgProcessor:
             self.logger.warning("Video download failed: %s, File: %s", download_error.get(), data.get("file", "N/A"))
         return [efb_msg]
 
-    def qq_redbag_wrapper(self, data, _: Optional[Chat] = None) -> list[Message]:
+    def qq_redbag_wrapper(self, data: Dict[str, Any], _: Optional[Chat] = None) -> list[Message]:
         efb_msg = Message(type=MsgType.Text, text=f"QQ红包: {data['title']}")
         return [efb_msg]
 
-    def qq_dice_wrapper(self, data, _: Optional[Chat] = None) -> list[Message]:
+    def qq_dice_wrapper(self, data: Dict[str, Any], _: Optional[Chat] = None) -> list[Message]:
         return [Message(type=MsgType.Text, text=f"[骰子] {data['value']}")]
 
-    def qq_rps_wrapper(self, data, _: Optional[Chat] = None) -> list[Message]:
+    def qq_rps_wrapper(self, data: Dict[str, Any], _: Optional[Chat] = None) -> list[Message]:
         value = str(data["value"])
         result = {"0": "石头", "1": "剪刀", "2": "布"}.get(value, value)
         return [Message(type=MsgType.Text, text=f"[猜拳] {result}")]
 
-    def qq_file_wrapper(self, data, _: Optional[Chat] = None):
+    def qq_file_wrapper(self, data: Dict[str, Any], _: Optional[Chat] = None) -> List[Message]:
         # no need to return, the async_download_file and handle_group_file_upload_msg handle it
         return []
 
-    def qq_unsupported_wrapper(self, data, _: Optional[Chat] = None) -> list[Message]:
+    def qq_unsupported_wrapper(self, data: str, _: Optional[Chat] = None) -> list[Message]:
         efb_msg = Message(type=MsgType.Unsupported, text=data)
         return [efb_msg]
