@@ -9,8 +9,9 @@ import tempfile
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from itertools import groupby
+from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlparse
-from typing import IO, TYPE_CHECKING
+from typing import TYPE_CHECKING, BinaryIO, Optional, cast
 
 import httpx
 import magic
@@ -105,7 +106,7 @@ ZONE_FACES = (
 # fmt: on
 
 
-def _apng_to_gif(path: str) -> "IO | None":
+def _apng_to_gif(path: "str | Path") -> "BinaryIO | None":
     """Return a looping GIF with the frames of the animated PNG at `path`, or None if it is not animated."""
     with Image.open(path) as apng:
         frame_count = getattr(apng, "n_frames", 1)
@@ -117,7 +118,7 @@ def _apng_to_gif(path: str) -> "IO | None":
             apng.seek(index)
             frames.append(apng.convert("RGBA"))
             durations.append(apng.info.get("duration", 40))
-    gif = tempfile.NamedTemporaryFile()  # noqa: SIM115 - handed on to the message, which closes it
+    gif = cast(BinaryIO, tempfile.NamedTemporaryFile())  # noqa: SIM115 - handed on to the message, which closes it
     try:
         frames[0].save(
             gif, format="GIF", save_all=True, append_images=frames[1:], duration=durations, loop=0, disposal=2
@@ -217,6 +218,7 @@ def _stored_zone_post(uin: int, post_id: str) -> "tuple[str, list[dict]] | None"
         return None
     text, items = _zone_post_content(post)
     for item in items:
+        # pyrefly: ignore[missing-attribute]  # the mirror, not a dependency of this plugin, has it with shared_post
         item["headers"] = mirror.saved_headers(item["url"])
     return text, items
 
@@ -228,7 +230,7 @@ class QQMsgProcessor:
     def __init__(self, instance: "GoCQHttp"):
         self.inst = instance
 
-    async def qq_image_wrapper(self, data, _: Chat = None):
+    async def qq_image_wrapper(self, data, _: Optional[Chat] = None):
         efb_msg = Message()
         if "url" not in data:
             efb_msg.type = MsgType.Text
@@ -243,6 +245,7 @@ class QQMsgProcessor:
             efb_msg.text = "Send a flash picture."
 
         limit = getattr(self.inst, "file_size_limit_bytes", None)
+        reason = ""
         try:
             efb_file = await cq_get_image(data["url"], max_bytes=limit or None)
             if efb_file is None:
@@ -283,14 +286,14 @@ class QQMsgProcessor:
         if isinstance(mime, bytes):
             mime = mime.decode()
         efb_msg.filename = data["file"] if "file" in data else efb_msg.file.name
-        efb_msg.filename += "." + str(mime).split("/")[1]
-        efb_msg.path = efb_msg.file.name
+        efb_msg.filename += "." + mime.split("/")[1]
+        efb_msg.path = efb_msg.file.name  # pyrefly: ignore[bad-assignment]  # EFB says Path, and takes a str
         efb_msg.mime = mime
         if "gif" in mime:
             efb_msg.type = MsgType.Animation
         return [efb_msg]
 
-    async def _qq_picture(self, url: str, name: str, chat: Chat = None) -> "Message | None":
+    async def _qq_picture(self, url: str, name: str, chat: Optional[Chat] = None) -> "Message | None":
         """Download a picture through the image path; None unless it arrived as an Image or Animation."""
         messages = await self.qq_image_wrapper({"url": url, "file": name}, chat)
         if len(messages) != 1:
@@ -305,13 +308,14 @@ class QQMsgProcessor:
     async def _is_saved_sticker(self, emoji_id: str) -> bool:
         """Whether the Telegram master has this market face as a sticker, which it then sends for the name alone."""
         try:
+            # pyrefly: ignore[missing-attribute]  # only ETM's master has a database; with another this ends below
             row = await asyncio.to_thread(coordinator.master.db.get_qq_sticker, emoji_id)
         except Exception:  # also a master that saves no stickers
             self.logger.debug("Market face %s was not looked up", emoji_id, exc_info=True)
             return False
         return bool(row and row.file_id)
 
-    async def qq_mface_wrapper(self, data, chat: Chat = None):
+    async def qq_mface_wrapper(self, data, chat: Optional[Chat] = None):
         """Market face as a marked picture, as its name and the picture's URL if that fails, or as a saved one's name."""
         emoji_id = str(data.get("emoji_id", "mface"))
         url = data.get("url", "")
@@ -337,7 +341,7 @@ class QQMsgProcessor:
         }
         return [efb_msg]
 
-    async def qq_sticker_face_wrapper(self, data, chat: Chat = None):
+    async def qq_sticker_face_wrapper(self, data, chat: Optional[Chat] = None):
         """Big face as an animation, or a picture when it has no animation; empty list when it cannot be had."""
         face_id = int(data["id"])
         for kind in ("apng", "png"):
@@ -347,6 +351,7 @@ class QQMsgProcessor:
         else:
             return []
         if picture.mime == "image/png":
+            assert picture.path is not None and picture.file is not None  # a downloaded picture has both
             try:
                 gif = await asyncio.to_thread(_apng_to_gif, picture.path)
             except Exception:
@@ -355,13 +360,13 @@ class QQMsgProcessor:
             if gif:
                 picture.file.close()
                 picture.file = gif
-                picture.path = gif.name
+                picture.path = gif.name  # pyrefly: ignore[bad-assignment]  # EFB says Path, and takes a str
                 picture.mime = "image/gif"
                 picture.filename = f"qface_{face_id}.gif"
                 picture.type = MsgType.Animation
         return [picture]
 
-    async def qq_record_wrapper(self, data, _: Chat = None):  # Experimental!
+    async def qq_record_wrapper(self, data, _: Optional[Chat] = None):  # Experimental!
         no_sound = Message(type=MsgType.Text, text="[QQ did not provide the sound of this voice message]")
         url = data.get("url") or ""
         if not url.startswith(("http://", "https://")) or "." not in url:
@@ -457,12 +462,12 @@ class QQMsgProcessor:
         mime = await asyncio.to_thread(magic.from_file, efb_msg.file.name, mime=True)
         if isinstance(mime, bytes):
             mime = mime.decode()
-        efb_msg.path = efb_msg.file.name
+        efb_msg.path = efb_msg.file.name  # pyrefly: ignore[bad-assignment]  # EFB says Path, and takes a str
         efb_msg.mime = mime
         efb_msg.filename = data["filename"]
         return efb_msg
 
-    def qq_xml_wrapper(self, data, _: Chat = None):
+    def qq_xml_wrapper(self, data, _: Optional[Chat] = None):
         efb_msg = Message()
         efb_msg.type = MsgType.Text
         efb_msg.text = data["data"]
@@ -662,6 +667,7 @@ class QQMsgProcessor:
         if _is_qq_url(preview):
             image = (await self.qq_image_wrapper({"url": preview}))[0]
             if image.file:
+                assert image.mime is not None  # set with the file
                 if image.mime.startswith("image/"):
                     image.text = text
                     return [image]
@@ -670,7 +676,7 @@ class QQMsgProcessor:
         urls = "\n".join(filter(None, (preview, link)))
         return [Message(type=MsgType.Text, text="\n\n".join(filter(None, (caption, urls))))]
 
-    async def qq_json_wrapper(self, data, chat: Chat = None):
+    async def qq_json_wrapper(self, data, chat: Optional[Chat] = None):
         efb_msg = Message()
         efb_msg.type = MsgType.Text
         efb_msg.text = data["data"]
@@ -741,7 +747,7 @@ class QQMsgProcessor:
                                 from urllib.parse import urlencode, urlunparse
 
                                 jumpUrl = urlunparse(link_parts._replace(query=urlencode(link_params, doseq=True)))
-                        except (ValueError, UnicodeDecodeError):
+                        except ValueError:
                             pass
                     urls = [preview, jumpUrl] if preview else [jumpUrl]
                     urls = [url for url in urls if url]  # Remove empty URLs
@@ -952,7 +958,7 @@ class QQMsgProcessor:
 
         return [efb_msg]
 
-    async def qq_video_wrapper(self, data, _: Chat = None):
+    async def qq_video_wrapper(self, data, _: Optional[Chat] = None):
         limit = getattr(self.inst, "file_size_limit_bytes", None)
         efb_msg = Message()
         try:
@@ -963,8 +969,8 @@ class QQMsgProcessor:
             if isinstance(mime, bytes):
                 mime = mime.decode()
             efb_msg.filename = data["file"] if "file" in data else efb_msg.file.name
-            efb_msg.filename += "." + str(mime).split("/")[1]
-            efb_msg.path = efb_msg.file.name
+            efb_msg.filename += "." + mime.split("/")[1]
+            efb_msg.path = efb_msg.file.name  # pyrefly: ignore[bad-assignment]  # EFB says Path, and takes a str
             efb_msg.mime = mime
         except DownloadTooLargeError:
             # Over-limit: return a File-type message with link in text, no file
@@ -978,22 +984,22 @@ class QQMsgProcessor:
             self.logger.warning("Video download failed: %s, File: %s", download_error.get(), data.get("file", "N/A"))
         return [efb_msg]
 
-    def qq_redbag_wrapper(self, data, _: Chat = None):
+    def qq_redbag_wrapper(self, data, _: Optional[Chat] = None):
         efb_msg = Message(type=MsgType.Text, text=f"QQ红包: {data['title']}")
         return [efb_msg]
 
-    def qq_dice_wrapper(self, data, _: Chat = None):
+    def qq_dice_wrapper(self, data, _: Optional[Chat] = None):
         return [Message(type=MsgType.Text, text=f"[骰子] {data['value']}")]
 
-    def qq_rps_wrapper(self, data, _: Chat = None):
+    def qq_rps_wrapper(self, data, _: Optional[Chat] = None):
         value = str(data["value"])
         result = {"0": "石头", "1": "剪刀", "2": "布"}.get(value, value)
         return [Message(type=MsgType.Text, text=f"[猜拳] {result}")]
 
-    def qq_file_wrapper(self, data, _: Chat = None):
+    def qq_file_wrapper(self, data, _: Optional[Chat] = None):
         # no need to return, the async_download_file and handle_group_file_upload_msg handle it
         return []
 
-    def qq_unsupported_wrapper(self, data, _: Chat = None):
+    def qq_unsupported_wrapper(self, data, _: Optional[Chat] = None):
         efb_msg = Message(type=MsgType.Unsupported, text=data)
         return [efb_msg]

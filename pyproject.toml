@@ -15,7 +15,7 @@ dependencies = [
     "pydub~=0.25.1",
     "httpx>=0.26.0",
 ]
-requires-python = ">=3.9"
+requires-python = ">=3.10"
 license = { text = "AGPL-3.0-only" }
 readme = "README.rst"
 keywords = [
@@ -36,9 +36,6 @@ classifiers = [
     "Topic :: Communications :: Chat",
     "Topic :: Utilities",
     "Programming Language :: Python :: 3 :: Only",
-    "Programming Language :: Python :: 3.7",
-    "Programming Language :: Python :: 3.8",
-    "Programming Language :: Python :: 3.9",
     "Programming Language :: Python :: 3.10",
 ]
 dynamic = ["version"]
@@ -49,15 +46,22 @@ homepage = "https://github.com/ehForwarderBot/efb-qq-plugin-go-cqhttp"
 [project.entry-points."ehforwarderbot.qq.plugin"]
 GoCQHttp = "efb_qq_plugin_go_cqhttp:GoCQHttp"
 
+[dependency-groups]
+dev = [
+    "efb-telegram-master",
+    "pyrefly==1.5.3",
+    "pytest",
+]
+
+[tool.uv.sources]
+efb-telegram-master = { git = "https://github.com/Ovler-Young/efb-telegram-master", branch = "dev" }
+
 [build-system]
-requires = ["pdm-pep517"]
-build-backend = "pdm.pep517.api"
+requires = ["pdm-backend"]
+build-backend = "pdm.backend"
 
 [tool.pdm]
-version = { from = "efb_qq_plugin_go_cqhttp/__init__.py" }
-
-[tool.pdm.dev-dependencies]
-dev = ["efb-telegram-master~=2.2.4"]
+version = { source = "file", path = "efb_qq_plugin_go_cqhttp/__init__.py" }
 
 [tool.black]
 line-length = 120
@@ -66,3 +70,12 @@ line-length = 120
 profile = "black"
 atomic = true
 filter_files = true
+
+[tool.pyrefly]
+project-includes = ["efb_qq_plugin_go_cqhttp", "tests"]
+preset = "default"
+
+# Tests hand stand-ins to typed code on purpose; "basic" still finds names, imports and syntax that are wrong.
+[[tool.pyrefly.sub-config]]
+matches = "tests/**"
+preset = "basic"

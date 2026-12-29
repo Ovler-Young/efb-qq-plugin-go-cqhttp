@@ -1,5 +1,6 @@
 import contextlib
 import logging
+from typing import TYPE_CHECKING, cast
 
 from efb_qq_slave import QQMessengerChannel
 from ehforwarderbot import Chat
@@ -7,6 +8,9 @@ from ehforwarderbot.chat import GroupChat, PrivateChat, SystemChat
 from ehforwarderbot.types import ChatID
 
 from .Exceptions import CoolQClientException
+
+if TYPE_CHECKING:
+    from .GoCQHttp import GoCQHttp
 
 
 class ChatManager:
@@ -40,7 +44,7 @@ class ChatManager:
             chat_name = context["sender"]["nickname"]
         efb_chat = PrivateChat(
             channel=self.channel,
-            uid="private" + "_" + str(uid),
+            uid=ChatID("private" + "_" + str(uid)),
             name=str(chat_name),
             alias=None if "alias" not in context else str(context["alias"]),
         )
@@ -49,7 +53,7 @@ class ChatManager:
     async def build_or_get_efb_member(self, chat: Chat, context):
         member_uid = context["user_id"]
         with contextlib.suppress(KeyError):
-            return chat.get_member(str(member_uid))
+            return chat.get_member(ChatID(str(member_uid)))
         chat_name = ""
         if "nickname" not in context:
             i: dict = await self.channel.QQClient.get_stranger_info(member_uid)
@@ -61,7 +65,7 @@ class ChatManager:
         return chat.add_member(
             name=str(chat_name),
             alias=None if "alias" not in context else str(context["alias"]),
-            uid=str(member_uid),
+            uid=ChatID(str(member_uid)),
         )
 
     async def build_efb_chat_as_group(self, context, update_member=False):
@@ -70,7 +74,7 @@ class ChatManager:
         """
 
         chat_uid = context["group_id"]
-        efb_chat = GroupChat(channel=self.channel, uid="group" + "_" + str(chat_uid))
+        efb_chat = GroupChat(channel=self.channel, uid=ChatID("group" + "_" + str(chat_uid)))
         if "group_name" in context:
             efb_chat.name = str(context["group_name"])
         else:
@@ -79,7 +83,8 @@ class ChatManager:
         if update_member:
             members = await self.channel.QQClient.get_group_member_list(chat_uid, False)
             if members:
-                get_remark = self.channel.QQClient.get_friend_remark
+                # efb-qq-slave types the client as its base class, which has no remarks; this plugin's client has.
+                get_remark = cast("GoCQHttp", self.channel.QQClient).get_friend_remark
                 try:
                     remarks = {member["user_id"]: await get_remark(member["user_id"]) for member in members}
                 except CoolQClientException as e:
@@ -89,7 +94,7 @@ class ChatManager:
                     efb_chat.add_member(
                         name=str(remarks.get(member["user_id"]) or member["nickname"]),
                         alias=str(member["card"]),
-                        uid=str(member["user_id"]),
+                        uid=ChatID(str(member["user_id"])),
                     )
         return efb_chat
 
@@ -109,12 +114,12 @@ class ChatManager:
         anonymous_data = context["anonymous"]
         member_uid = "anonymous" + "_" + anonymous_data["flag"]
         with contextlib.suppress(KeyError):
-            return chat.get_member(member_uid)
+            return chat.get_member(ChatID(member_uid))
         chat_name = "[Anonymous] " + anonymous_data["name"]
         return chat.add_member(
             name=str(chat_name),
             alias=None if "alias" not in context else str(context["alias"]),
-            uid=str(member_uid),
+            uid=ChatID(str(member_uid)),
             vendor_specific={
                 "is_anonymous": True,
                 "anonymous_id": anonymous_data["id"],

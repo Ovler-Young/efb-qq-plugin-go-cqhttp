@@ -12,7 +12,7 @@ from concurrent.futures import Future
 from datetime import datetime, timedelta, timezone
 from io import BytesIO
 from pathlib import Path
-from typing import Any, BinaryIO, Dict, List, Optional, Tuple, Union
+from typing import Any, BinaryIO, Dict, List, Optional, Tuple, Union, cast
 
 import aiocqhttp
 from aiocqhttp import CQHttp, Event
@@ -109,7 +109,7 @@ class GoCQHttp(BaseClient):
     client_id: str = "GoCQHttp"
     client_config: Dict[str, Any]
 
-    coolq_bot: CQHttp = None
+    coolq_bot: CQHttp
     coolq_api_timeout: float
     logger: logging.Logger = logging.getLogger(__name__)
     channel: QQMessengerChannel
@@ -209,7 +209,9 @@ class GoCQHttp(BaseClient):
             fmt_msgs: List[Dict] = []
             for msg in msg_elements:
                 content_list_key = "content" if "content" in msg else "message"
-                content_list = [_text_if_not_shown(element) for element in msg.get(content_list_key) or []]
+                content_list: list[dict[str, Any]] = [
+                    _text_if_not_shown(element) for element in msg.get(content_list_key) or []
+                ]
                 if not content_list:
                     content_list = [{"data": {"text": "[消息无法读取]"}, "type": "text"}]
                 header_text = await _prepare_forward_message_header(msg, content_list_key)
@@ -305,6 +307,7 @@ class GoCQHttp(BaseClient):
                     and not reply_is_from_sender
                 )
                 if (str(my_uid) == str(msg_data["qq"]) or str(msg_data["qq"]) == "all") and not is_reply_at_all:
+                    assert chat.self is not None  # every chat built here has the user in it
                     at_dict = ((substitution_begin, substitution_end), chat.self)
                     at_list.append(at_dict)
             elif msg_type == "reply":
@@ -487,7 +490,7 @@ class GoCQHttp(BaseClient):
                 if context["message_type"] == "private":
                     user = await self.get_user_info(qq_uid, sender=context.get("sender"))
                     context["alias"] = user["remark"]
-                    chat: PrivateChat = await self.chat_manager.build_efb_chat_as_private(context)
+                    chat = await self.chat_manager.build_efb_chat_as_private(context)
                 else:
                     chat = await self.chat_manager.build_efb_chat_as_group(context)
 
@@ -504,6 +507,7 @@ class GoCQHttp(BaseClient):
 
                 # Handle author assignment - self-sent messages always use chat.self
                 if is_self_sent:
+                    assert chat.self is not None  # every chat built here has the user in it
                     author = chat.self
                 elif "anonymous" not in context or context["anonymous"] is None:
                     if context["message_type"] == "group":
@@ -525,7 +529,8 @@ class GoCQHttp(BaseClient):
                                 context["alias"] = user["remark"]
                             author = await self.chat_manager.build_or_get_efb_member(chat, context)
                     else:
-                        author = chat.other
+                        # What is not a group message is a private one, whose chat was built above.
+                        author = cast(PrivateChat, chat).other
                 else:  # anonymous user in group
                     author = self.chat_manager.build_efb_chat_as_anonymous_user(chat, context)
 
@@ -537,7 +542,7 @@ class GoCQHttp(BaseClient):
                 )
                 parts = self.msg_decorator.qq_text_cut_wrapper(main_text, messages, at_dict, emoji_list)
                 for i, efb_msg in enumerate(parts):
-                    efb_msg.uid = (
+                    efb_msg.uid = MessageID(
                         f"{chat.uid.split('_')[-1]}_{coolq_msg_id}_{i}"
                         if i > 0
                         else f"{chat.uid.split('_')[-1]}_{coolq_msg_id}"
@@ -725,11 +730,12 @@ class GoCQHttp(BaseClient):
                 context["message"] = text
                 chat = await self.chat_manager.build_efb_chat_as_private(context)
                 if is_self_sent:
+                    assert chat.self is not None  # every chat built here has the user in it
                     author = chat.self
                 else:
                     author = await self.chat_manager.build_or_get_efb_member(chat, context)
                 msg = Message(
-                    uid=f"{context['uid']}_0",
+                    uid=MessageID(f"{context['uid']}_0"),
                     type=MsgType.Text,
                     chat=chat,
                     author=author,
@@ -832,7 +838,7 @@ class GoCQHttp(BaseClient):
         @self.coolq_bot.on_notice("group_recall")
         async def handle_group_recall_msg(context: Event):
             coolq_msg_id = context["message_id"]
-            chat = GroupChat(channel=self.channel, uid=f"group_{context['group_id']}")
+            chat = GroupChat(channel=self.channel, uid=ChatID(f"group_{context['group_id']}"))
 
             efb_msg = Message(chat=chat, uid=MessageID(f"{chat.uid.split('_')[-1]}_{coolq_msg_id}"))
             await asyncio.to_thread(
@@ -905,7 +911,7 @@ class GoCQHttp(BaseClient):
             context["group_id"] = str(group_id) + "_notification"
             context["event_description"] = "\u2139 New Group Join Request"
             msg = Message()
-            msg.uid = "group" + "_" + context["group_id"]
+            msg.uid = MessageID("group" + "_" + context["group_id"])
             msg.author = (self.chat_manager.build_efb_chat_as_system_user(context)).other
             msg.chat = await self.chat_manager.build_efb_chat_as_group(context)
             msg.deliver_to = coordinator.master
@@ -989,7 +995,11 @@ class GoCQHttp(BaseClient):
 
             # Gracefully shutdown the Quard app `coolq_bot.server_app`
             # See https://hypercorn.readthedocs.io/en/latest/how_to_guides/api_usage.html#graceful-shutdown
-            self.loop.create_task(serve(self.coolq_bot.server_app, config, shutdown_trigger=self.shutdown_event.wait))
+            self.loop.create_task(
+                # hypercorn wants an awaitable of None, and drops the True that Event.wait gives.
+                # pyrefly: ignore[bad-argument-type]
+                serve(self.coolq_bot.server_app, config, shutdown_trigger=self.shutdown_event.wait)
+            )
             self.loop.create_task(self._close_listener_on_exit())
             self.loop.create_task(self.check_status_periodically())
             self.loop.create_task(self.update_contacts_periodically())
@@ -1078,14 +1088,16 @@ class GoCQHttp(BaseClient):
         name=("Check CoolQ Status"),
         desc=("Force efb-qq-slave to refresh status from CoolQ Client.\n" "Usage: {function_name}"),
     )
+    # pyrefly: ignore[bad-override]  # ehforwarderbot types @extra as returning a str, not the method
     def login(self, param: str = ""):
         asyncio.run(self.check_status_periodically(run_once=True))
         return "Done"
 
-    async def get_stranger_info(self, user_id: int, no_cache: bool = False) -> Dict[str, Any]:
+    async def get_stranger_info(self, user_id: Union[int, str], no_cache: bool = False) -> Dict[str, Any]:
         user_id = int(user_id)
         return await self.get_user_info(user_id, no_cache=no_cache)
 
+    # pyrefly: ignore[bad-override]  # efb-qq-slave declares it synchronous and never calls it; only this client does
     async def get_login_info(self) -> Dict[Any, Any]:
         res = await self.coolq_bot.get_status()
         if "good" in res or "online" in res:
@@ -1182,6 +1194,7 @@ class GoCQHttp(BaseClient):
         self.logger.debug("[%s] Is edited: %s", msg.uid, msg.edit)
         if msg.edit:
             try:
+                assert msg.uid is not None  # an edited message has one
                 uid_type = msg.uid.split("_")
                 asyncio.run(self.recall_message(uid_type[1]))
             except CoolQAPIFailureException:
@@ -1192,6 +1205,7 @@ class GoCQHttp(BaseClient):
         if msg.type in [MsgType.Text, MsgType.Link]:
             if msg.text == "kick`":
                 group_id = chat_type[1]
+                assert msg.target is not None  # the command answers the message of the member to kick
                 user_id = msg.target.author.uid
                 asyncio.run(self.coolq_api_query("set_group_kick", group_id=group_id, user_id=user_id))
             else:
@@ -1227,6 +1241,7 @@ class GoCQHttp(BaseClient):
                     img = img.convert("RGB").convert("P", palette=Image.ADAPTIVE, colors=255)
                     img.paste(255, mask)
                     img.save(f, transparency=255)
+                    assert msg.file is not None  # read just above
                     msg.file.close()
                     f.seek(0)
                     text += m.coolq_code_image_wrapper(f, f.name, sticker=True)
@@ -1311,7 +1326,11 @@ class GoCQHttp(BaseClient):
         return self.group_member_dict[group_id]["members"]
 
     async def get_user_info(
-        self, user_id: int, group_id: Optional[str] = None, no_cache=False, sender: Optional[Dict[str, Any]] = None
+        self,
+        user_id: Union[int, str],
+        group_id: Optional[str] = None,
+        no_cache=False,
+        sender: Optional[Dict[str, Any]] = None,
     ):
         """
         Get the user info from the cache `self.friend_dict` or `self.stranger_dict`.
@@ -1333,6 +1352,7 @@ class GoCQHttp(BaseClient):
         user_id = int(user_id)
         if no_cache or not self._friend_list_loaded:
             await self.update_friend_list()
+        stranger = None
         friend = self.friend_dict.get(user_id)
         if friend:
             user = copy.deepcopy(friend)
@@ -1390,7 +1410,7 @@ class GoCQHttp(BaseClient):
                 self.extra_group_list.append(external_group)
             return external_group
 
-    async def coolq_send_message(self, msg_type, uid, message):
+    async def coolq_send_message(self, msg_type, uid, message) -> MessageID:
         keyword = msg_type if msg_type != "private" else "user"
         message_id, sent = None, Future()
         self._sends.append((f"{msg_type}_{uid}", sent))
@@ -1401,7 +1421,7 @@ class GoCQHttp(BaseClient):
             message_id = res["message_id"]
         finally:
             sent.set_result(message_id)
-        return str(uid) + "_" + str(message_id)
+        return MessageID(str(uid) + "_" + str(message_id))
 
     async def _is_sent_from_here(self, chat_uid: str, message_id: int) -> bool:
         """
@@ -1416,7 +1436,7 @@ class GoCQHttp(BaseClient):
                 return True
         return False
 
-    async def coolq_send_file(self, msg_type, uid, path, filename):
+    async def coolq_send_file(self, msg_type, uid, path, filename) -> MessageID:
         """
         Send a file to the user/group. We already have the temp file,
         which is the `path`. It is a PosixPath object. We need to use
@@ -1439,7 +1459,7 @@ class GoCQHttp(BaseClient):
         func_name = f"upload_{msg_type}_file"
 
         await self.coolq_api_query(func_name, **{keyword + "_id": uid}, file=str(path), name=filename)
-        return str(uid) + "_" + str(hash(path))
+        return MessageID(str(uid) + "_" + str(hash(path)))
 
     async def _coolq_api_wrapper(self, func_name, **kwargs):
         try:
@@ -1507,16 +1527,17 @@ class GoCQHttp(BaseClient):
             msg = self._make_msg_to_master(
                 {"message": prompt["text"], "uid_prefix": "alert", "event_description": "CoolQ Alert"}
             )
-            msg.uid = f"__alert__.{prompt['id']}"
+            msg.uid = MessageID(f"__alert__.{prompt['id']}")
             if prompt["picture"]:
                 try:
                     image = Image.open(BytesIO(base64.b64decode(prompt["picture"])))
                     # The client gives a code with one pixel per module, which is too small to scan.
                     scale = max(1, 500 // image.width)
-                    file = tempfile.NamedTemporaryFile(suffix=".png")  # noqa: SIM115 - closed once the message is sent
+                    file = cast(BinaryIO, tempfile.NamedTemporaryFile(suffix=".png"))  # noqa: SIM115 - closed once sent
                     image.resize((image.width * scale, image.height * scale), Image.NEAREST).save(file, "PNG")
                     file.seek(0)
-                    msg.type, msg.file, msg.path, msg.mime = MsgType.Image, file, file.name, "image/png"
+                    msg.type, msg.file, msg.mime = MsgType.Image, file, "image/png"
+                    msg.path = file.name  # pyrefly: ignore[bad-assignment]  # EFB says Path, and takes a str
                     # The master sends a new message if there is none to edit, so a restart of EFB does not send it
                     # twice.
                     msg.edit = msg.edit_media = True
@@ -1717,7 +1738,7 @@ class GoCQHttp(BaseClient):
             author = chat.add_system_member()
         event_description = context.get("event_description", "")
         msg = Message(
-            uid=uid or "__group_notice__.%s" % int(time.time()),
+            uid=MessageID(uid or "__group_notice__.%s" % int(time.time())),
             type=MsgType.Text,
             chat=chat,
             author=author,
@@ -1737,7 +1758,7 @@ class GoCQHttp(BaseClient):
         except KeyError:
             author = chat.add_system_member()
         msg = Message(
-            uid="__{context[uid_prefix]}__.{uni_id}".format(context=context, uni_id=str(int(time.time()))),
+            uid=MessageID("__{context[uid_prefix]}__.{uni_id}".format(context=context, uni_id=str(int(time.time())))),
             type=MsgType.Text,
             chat=chat,
             author=author,
@@ -1768,6 +1789,7 @@ class GoCQHttp(BaseClient):
             if not isinstance(status.message.author, SelfChatMember):
                 raise EFBMessageError(("You can only recall your own messages."))
             try:
+                assert status.message.uid is not None  # the master removes a message it has the ID of
                 uid_type = status.message.uid.split("_")
                 asyncio.run(self.recall_message(uid_type[1]))
             except CoolQAPIFailureException:
@@ -1812,7 +1834,7 @@ class GoCQHttp(BaseClient):
     def _bytes_to_mb(self, n: int) -> int:
         """Convert bytes to MB, rounded."""
         try:
-            return int(round(n / (1024 * 1024)))
+            return round(n / (1024 * 1024))
         except Exception:
             return 0
 
@@ -1852,10 +1874,11 @@ class GoCQHttp(BaseClient):
                 efb_msg.chat = await self.chat_manager.build_efb_chat_as_private(context)
 
         if context.get("_is_self_sent"):
+            assert efb_msg.chat.self is not None  # every chat built here has the user in it
             efb_msg.author = efb_msg.chat.self
         else:
             efb_msg.author = await self.chat_manager.build_or_get_efb_member(efb_msg.chat, context)
-        efb_msg.uid = f"{context['uid']}_1"
+        efb_msg.uid = MessageID(f"{context['uid']}_1")
         efb_msg.deliver_to = coordinator.master
         set_source_time(efb_msg, context)
         await async_send_messages_to_master(efb_msg)
@@ -1893,13 +1916,14 @@ class GoCQHttp(BaseClient):
             return
         data = {"file": res, "filename": context["file"]["name"]}
         efb_msg = await self.msg_decorator.qq_file_after_wrapper(data)
-        efb_msg.uid = f"{context['uid']}_1"
+        efb_msg.uid = MessageID(f"{context['uid']}_1")
         efb_msg.text = "Sent a file\n{}".format(context["file"]["name"])
         if context["uid_prefix"] == "offline_file":
             efb_msg.chat = await self.chat_manager.build_efb_chat_as_private(context)
         elif context["uid_prefix"] == "group_upload":
             efb_msg.chat = await self.chat_manager.build_efb_chat_as_group(context)
         if context.get("_is_self_sent"):
+            assert efb_msg.chat.self is not None  # every chat built here has the user in it
             efb_msg.author = efb_msg.chat.self
         else:
             efb_msg.author = await self.chat_manager.build_or_get_efb_member(efb_msg.chat, context)
@@ -2015,9 +2039,9 @@ class GoCQHttp(BaseClient):
 
         with GoCQHttp._patch_lock:
             if not hasattr(Event, "_original_from_payload"):
-                Event._original_from_payload = Event.from_payload
+                original_from_payload = Event.from_payload
+                Event._original_from_payload = original_from_payload
 
-                @staticmethod
                 def patched_from_payload(payload: Dict[str, Any]) -> "Optional[Event]":
                     logger = logging.getLogger(__name__)
                     try:
@@ -2025,7 +2049,7 @@ class GoCQHttp(BaseClient):
                             # Convert go-cqhttp format to aiocqhttp expected format
                             patched_payload = payload.copy()
                             patched_payload["message_sent_type"] = payload.get("message_type", "unknown")
-                            event = Event._original_from_payload(patched_payload)
+                            event = original_from_payload(patched_payload)
                             if event:
                                 event._is_self_sent = True
                                 logger.info(
@@ -2035,13 +2059,13 @@ class GoCQHttp(BaseClient):
                                 )
                                 logger.debug(f"Full message_sent payload: {payload}")
                             return event
-                        return Event._original_from_payload(payload)
+                        return original_from_payload(payload)
                     except Exception as e:
                         # Fallback to original method on any error
                         logger.warning(f"Error in message_sent patch: {e}, payload: {payload}")
-                        return Event._original_from_payload(payload)
+                        return original_from_payload(payload)
 
-                Event.from_payload = patched_from_payload
+                Event.from_payload = staticmethod(patched_from_payload)
                 self.logger.info("Applied message_sent event patch for own message handling")
                 self.logger.debug("Monkey patch allows handling of 'message_sent' events with 'message_type' field")
             else:
