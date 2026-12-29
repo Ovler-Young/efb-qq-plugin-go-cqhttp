@@ -135,6 +135,12 @@ class MessagePartsTest(unittest.IsolatedAsyncioTestCase):
                     [(part.vendor_specific[REPLY_KEY], part.target) for part in parts], [("1_-5", None)] * 2
                 )
 
+    async def test_a_mention_of_everyone_in_a_reply_mentions_the_user(self):
+        quote = {"type": "reply", "data": {"id": "1", "qq": "3", "text": "hi"}}
+        (part,) = await self.deliver([quote, {"type": "at", "data": {"qq": "all"}}])
+
+        self.assertEqual([part.text[start:end] for start, end in part.substitutions], ["@all"])
+
     async def test_a_reply_inside_a_forward_does_not_make_the_forward_a_reply(self):
         inner = {"type": "reply", "data": {"id": "-5", "qq": "3", "text": "hi"}}
         (forward,) = await self.deliver([FORWARD], [node("bob", [inner, text("yes")])])
