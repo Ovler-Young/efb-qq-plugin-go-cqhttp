@@ -1,4 +1,5 @@
 import asyncio
+import base64
 import copy
 import json
 import logging
@@ -155,12 +156,12 @@ class GoCQHttp(BaseClient):
 
         self.is_connected = False
         self.is_logged_in = False
-        # Where the QQ client saves the picture of the code to scan while its login waits for that.
-        self.qrcode_path = self.client_config.get("qrcode_path")
-        # The code shown last, and the UID of the message that shows it.
-        self._shown_code = b""
-        self._code_uid = None
-        # When QQ was last logged in or waiting for a scan, or else the start of EFB.
+        # While a login waits for the user, the QQ client says in login.json, beside its qrcode.png, what they have to
+        # scan or type, and reads what they type from login_answer.txt.
+        path = self.client_config.get("qrcode_path")
+        self._login_file = path and Path(path).with_name("login.json")
+        self._login_shown: Dict[int, Optional[str]] = {}  # by the id of each prompt in it, the picture shown last
+        # When QQ was last logged in or waiting for the user, or else the start of EFB.
         self._last_seen = time.monotonic()
         self._friend_list_loaded = False
         self._group_list_loaded = False
@@ -948,7 +949,7 @@ class GoCQHttp(BaseClient):
         # The master channel asks for the chats once, at its start, so a client that is still starting is
         # waited for. One that needs a scan or does not come must not keep the other channels from starting.
         asyncio.run(self.check_status_periodically(run_once=True))
-        while not self.is_logged_in and not self._login_code() and time.monotonic() - self._last_seen < START_WAIT:
+        while not self.is_logged_in and not self._login_prompts() and time.monotonic() - self._last_seen < START_WAIT:
             time.sleep(LOGIN_LOOK_INTERVAL)
             asyncio.run(self.check_status_periodically(run_once=True))
 
@@ -1172,6 +1173,9 @@ class GoCQHttp(BaseClient):
                          msg.uid,
                          msg.chat.chat_uid, msg.type, msg.text, repr(msg.target.chat), msg.target.uid)
         """
+        if msg.chat.uid == "__alert__":
+            self._answer_login(msg.text)
+            return msg
         m = QQMsgProcessor(instance=self)
         chat_type = msg.chat.uid.split("_")
 
@@ -1487,47 +1491,56 @@ class GoCQHttp(BaseClient):
         except Exception as e:
             self.logger.warning(f"Failed to mark message {message_id} as read: {e}")
 
-    def _login_code(self) -> bytes:
-        """Return the picture of the code that the QQ client wants scanned, empty if there is none."""
+    def _login_prompts(self) -> Optional[List[Dict[str, Any]]]:
+        """What the QQ client wants from the user for a login, None if no login is under way."""
         try:
-            return Path(self.qrcode_path).read_bytes() if self.qrcode_path else b""
-        except OSError:
-            return b""
+            return json.loads(self._login_file.read_bytes()) if self._login_file else None
+        except FileNotFoundError:
+            return None
 
-    async def _show_login_code(self):
-        """Send the code to scan to the user. A new code replaces the picture in the same message."""
-        code = self._login_code()
-        if not code:
-            return
-        self._last_seen = time.monotonic()
-        if code == self._shown_code:
-            return
-        image = Image.open(BytesIO(code))
-        # The client saves one pixel per module, which is too small to scan.
-        scale = max(1, 500 // image.width)
-        file = tempfile.NamedTemporaryFile(suffix=".png")  # noqa: SIM115 - closed once the message is sent
-        image.resize((image.width * scale, image.height * scale), Image.NEAREST).save(file, "PNG")
-        file.seek(0)
-        msg = self._make_msg_to_master(
-            {
-                "message": "QQ is logged out. Scan this code with QQ on your phone to log in.",
-                "uid_prefix": "alert",
-                "event_description": "CoolQ Alert",
-            }
-        )
-        msg.type, msg.file, msg.path, msg.mime = MsgType.Image, file, file.name, "image/png"
-        if self._code_uid:
-            msg.uid, msg.edit, msg.edit_media = self._code_uid, True, True
-        await async_send_messages_to_master(msg)
-        self._shown_code, self._code_uid = code, msg.uid
+    async def _show_login_prompts(self, prompts: List[Dict[str, Any]]):
+        """Send the user what a login wants from them. A renewed code replaces the picture in the same message."""
+        for prompt in prompts:
+            self._last_seen = time.monotonic()
+            if self._login_shown.get(prompt["id"], "") == prompt["picture"]:
+                continue
+            msg = self._make_msg_to_master(
+                {"message": prompt["text"], "uid_prefix": "alert", "event_description": "CoolQ Alert"}
+            )
+            msg.uid = f"__alert__.{prompt['id']}"
+            if prompt["picture"]:
+                try:
+                    image = Image.open(BytesIO(base64.b64decode(prompt["picture"])))
+                    # The client gives a code with one pixel per module, which is too small to scan.
+                    scale = max(1, 500 // image.width)
+                    file = tempfile.NamedTemporaryFile(suffix=".png")  # noqa: SIM115 - closed once the message is sent
+                    image.resize((image.width * scale, image.height * scale), Image.NEAREST).save(file, "PNG")
+                    file.seek(0)
+                    msg.type, msg.file, msg.path, msg.mime = MsgType.Image, file, file.name, "image/png"
+                    # The master sends a new message if there is none to edit, so a restart of EFB does not send it
+                    # twice.
+                    msg.edit = msg.edit_media = True
+                except Exception:  # the text alone, so that it and the code after it still arrive
+                    self.logger.exception("The picture of a login message cannot be read")
+            await async_send_messages_to_master(msg)
+            self._login_shown[prompt["id"]] = prompt["picture"]
+
+    def _answer_login(self, text: str):
+        """Hand what the user has typed to the QQ client, whose login waits for it."""
+        if not any(prompt["answer"] for prompt in self._login_prompts() or []):
+            raise EFBMessageError("QQ 现在没有在等待输入。")
+        file = self._login_file.with_name("login_answer.txt")
+        part = file.with_suffix(".tmp")
+        part.write_text(text, "utf-8")
+        part.replace(file)
 
     def _alert_due(self, asked: bool = False) -> bool:
         """
         Whether to tell the user now that QQ is away: after five minutes, as the client may only
         be starting, then every hour, at most three times. If the user `asked`, that is not waited
-        for. A code that waits for a scan tells enough by itself.
+        for. A login that waits for the user tells enough by itself.
         """
-        if self._login_code() or not getattr(coordinator, "master", None) or self.repeat_counter >= 3:
+        if self._login_prompts() or not getattr(coordinator, "master", None) or self.repeat_counter >= 3:
             return False
         return asked or time.monotonic() - self._last_seen >= 300 + 3600 * self.repeat_counter
 
@@ -1582,22 +1595,26 @@ class GoCQHttp(BaseClient):
                     self._last_seen = time.monotonic()
             if run_once:
                 return
-            interval = 300 if self.is_logged_in else LOGIN_LOOK_INTERVAL
+            looks = 1  # at the login state until the status is asked for again
             try:
-                if not self.is_logged_in:
-                    away = True
-                    await self._show_login_code()
-                else:
-                    if self._code_uid or self.repeat_counter:
+                prompts = self._login_prompts()
+                away = away or not self.is_logged_in
+                if prompts is not None:  # QQ can want a new login while it is online, too
+                    await self._show_login_prompts(prompts)
+                elif self.is_logged_in:
+                    if self._login_shown or self.repeat_counter:
                         await asyncio.to_thread(self.deliver_alert_to_master, "QQ is back online.")
-                        self._shown_code, self._code_uid, self.repeat_counter = b"", None, 0
+                        self._login_shown, self.repeat_counter = {}, 0
                     if away:
                         await self.update_contacts_periodically(run_once=True)
                         away = False
+                    looks = 300 // LOGIN_LOOK_INTERVAL
             except Exception:
                 self.logger.exception("Failed to handle the login state of QQ")
-                interval = LOGIN_LOOK_INTERVAL
-            await asyncio.sleep(interval)
+            for _ in range(looks):
+                await asyncio.sleep(LOGIN_LOOK_INTERVAL)
+                if self._login_file and self._login_file.exists():
+                    break
 
     def deliver_alert_to_master(self, message: str):
         context = {

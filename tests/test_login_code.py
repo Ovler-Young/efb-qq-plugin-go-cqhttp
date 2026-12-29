@@ -1,13 +1,18 @@
 import asyncio
+import base64
+import json
 import tempfile
 import time
 import unittest
+from io import BytesIO
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 from aiocqhttp.exceptions import NetworkError
 from ehforwarderbot import MsgType, coordinator
 from ehforwarderbot.channel import MasterChannel, SlaveChannel
+from ehforwarderbot.exceptions import EFBMessageError
 from PIL import Image
 
 from efb_qq_plugin_go_cqhttp.GoCQHttp import GoCQHttp
@@ -22,6 +27,7 @@ class LoginTestCase(unittest.TestCase):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.qrcode = Path(folder.name, "qrcode.png")
+        self.login, self.answer = Path(folder.name, "login.json"), Path(folder.name, "login_answer.txt")
         self.status = CLOSED
         self.calls = []
 
@@ -45,12 +51,14 @@ class LoginTestCase(unittest.TestCase):
         ):
             self.client = GoCQHttp("GoCQHttp", config, channel)
 
-    def save_code(self, color):
-        """Save a picture like that of the QQ client, with one pixel per module."""
+    def save_code(self, color, *before):
+        """Let the login wait for the scan of a code, with one pixel per module like that of the QQ client."""
         image = Image.new("1", (33, 33), 1)
         image.putpixel((2, 2), color)
         image.putpixel((30, 2), 0)
-        image.save(self.qrcode)
+        image.save(picture := BytesIO(), "PNG")
+        code = {"id": 7, "text": "Scan", "picture": base64.b64encode(picture.getvalue()).decode(), "answer": False}
+        self.login.write_text(json.dumps([*before, code]))
         return image.convert("L").tobytes()
 
     def run_loop(self, *steps):
@@ -78,7 +86,7 @@ class LoginTestCase(unittest.TestCase):
         return sent, pauses
 
     def log_in(self):
-        self.qrcode.unlink(missing_ok=True)
+        self.login.unlink(missing_ok=True)
         self.status = None
 
     def five_minutes_later(self):
@@ -117,23 +125,67 @@ class LoginCodeTest(LoginTestCase):
         sent, pauses = self.run_loop(lambda: None, next_code, self.log_in)
 
         (uid, _, is_edit, picture), (edited_uid, _, replaces, new_picture), line = sent
-        self.assertEqual((is_edit, replaces, edited_uid), (False, True, uid))
+        # The master sends a new message as long as it has none to edit.
+        self.assertEqual((is_edit, replaces, edited_uid), (True, True, uid))
         for shown, code in ((picture, first), (new_picture, second)):
             self.assertGreaterEqual(shown.width, 400)
             self.assertEqual(shown.resize((33, 33), Image.NEAREST).convert("L").tobytes(), code)
         self.assertEqual(line[1:], (MsgType.Text, False, "QQ is back online."))
         self.assertEqual(self.calls[-3:], ["get_status", "get_friend_list", "get_group_list"])
-        self.assertEqual(pauses, [5, 5, 5, 300])
+        self.assertEqual(pauses, [5] * 4)
 
-    def test_a_half_written_code_is_read_again(self):
+    def test_a_login_while_qq_is_online_is_shown_within_seconds(self):
+        self.status = None
         self.start(qrcode_path=str(self.qrcode))
-        self.save_code(0)
-        self.qrcode.write_bytes(self.qrcode.read_bytes()[:60])
+
+        sent, pauses = self.run_loop(
+            lambda: None,
+            lambda: self.save_code(0),
+            lambda: self.save_code(1),
+            lambda: self.login.write_text("[]"),  # scanned
+            lambda: None,
+            self.log_in,
+        )
+
+        self.assertEqual([kind for _, kind, _, _ in sent], [MsgType.Image, MsgType.Image, MsgType.Text])
+        self.assertEqual(sent[-1][-1], "QQ is back online.")
+        self.assertNotIn("get_friend_list", self.calls)  # QQ was not away
+        self.assertEqual(pauses, [5] * 7)
+
+    def test_what_qq_wants_besides_the_scan_is_shown_once_and_answered(self):
+        self.start(qrcode_path=str(self.qrcode))
+        question = {"id": 8, "text": "Type the code sent to 138****00", "picture": None, "answer": True}
+        chat = self.client.chat_manager.build_efb_chat_as_system_user(
+            {"uid_prefix": "alert", "event_description": "CoolQ Alert"}
+        )
+        typed = SimpleNamespace(chat=chat, text="123456", uid="tg.1")
+
+        def answer():
+            self.assertIs(self.client.send_message(typed), typed)
+            self.assertEqual(self.answer.read_text(), "123456")
+            self.save_code(1)
+
+        sent, _ = self.run_loop(
+            lambda: self.save_code(0, question), lambda: self.save_code(1, question), answer, self.log_in
+        )
+
+        self.assertEqual([kind for _, kind, _, _ in sent], [MsgType.Text] + [MsgType.Image] * 2 + [MsgType.Text])
+        self.assertEqual((sent[0][2], sent[0][3]), (False, question["text"]))
+        self.assertEqual(len({uid for uid, _, _, _ in sent}), 3)
+        self.answer.unlink()
+        with self.assertRaises(EFBMessageError):
+            self.client.send_message(typed)
+        self.assertFalse(self.answer.exists())
+
+    def test_a_picture_that_cannot_be_read_does_not_keep_the_code_back(self):
+        self.start(qrcode_path=str(self.qrcode))
+        captcha = {"id": 8, "text": "Captcha", "picture": base64.b64encode(b"broken").decode(), "answer": True}
 
         with self.assertLogs(PLUGIN, "ERROR"):
-            sent, _ = self.run_loop(lambda: self.save_code(0))
+            sent, _ = self.run_loop(lambda: self.save_code(0, captcha), lambda: None)
 
-        self.assertEqual([kind for _, kind, _, _ in sent], [MsgType.Image])
+        self.assertEqual([kind for _, kind, _, _ in sent], [MsgType.Text, MsgType.Image])
+        self.assertEqual(sent[0][-1], "Captcha")
 
     def test_a_normal_start_sends_nothing(self):
         for late in (False, True):
@@ -141,9 +193,11 @@ class LoginCodeTest(LoginTestCase):
                 self.status = CLOSED if late else None
                 self.start(qrcode_path=str(self.qrcode))
 
-                sent, pauses = self.run_loop(*[self.log_in] * late)
+                self.calls.clear()
+                sent, _ = self.run_loop(*[self.log_in] * late, *[lambda: None] * 60)
 
-                self.assertEqual((sent, pauses[-1]), ([], 300))
+                # While QQ is online, its status is asked for every five minutes.
+                self.assertEqual((sent, self.calls.count("get_status")), ([], 2 + late))
 
     def test_no_code_is_looked_for_without_the_setting(self):
         self.start()
@@ -167,7 +221,7 @@ class LoginCodeTest(LoginTestCase):
 
         # The code is gone after the scan, and only a login that then does not come is told.
         sent, _ = self.run_loop(
-            query, self.qrcode.unlink, lambda: None, self.five_minutes_later, lambda: None, self.log_in
+            query, lambda: self.login.write_text("[]"), lambda: None, self.five_minutes_later, lambda: None, self.log_in
         )
 
         self.assertEqual(answers, [None])
