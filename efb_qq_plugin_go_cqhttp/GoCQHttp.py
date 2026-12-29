@@ -1509,15 +1509,19 @@ class GoCQHttp(BaseClient):
             )
             msg.uid = f"__alert__.{prompt['id']}"
             if prompt["picture"]:
-                image = Image.open(BytesIO(base64.b64decode(prompt["picture"])))
-                # The client gives a code with one pixel per module, which is too small to scan.
-                scale = max(1, 500 // image.width)
-                file = tempfile.NamedTemporaryFile(suffix=".png")  # noqa: SIM115 - closed once the message is sent
-                image.resize((image.width * scale, image.height * scale), Image.NEAREST).save(file, "PNG")
-                file.seek(0)
-                msg.type, msg.file, msg.path, msg.mime = MsgType.Image, file, file.name, "image/png"
-                # The master sends a new message if there is none to edit, so a restart of EFB does not send it twice.
-                msg.edit = msg.edit_media = True
+                try:
+                    image = Image.open(BytesIO(base64.b64decode(prompt["picture"])))
+                    # The client gives a code with one pixel per module, which is too small to scan.
+                    scale = max(1, 500 // image.width)
+                    file = tempfile.NamedTemporaryFile(suffix=".png")  # noqa: SIM115 - closed once the message is sent
+                    image.resize((image.width * scale, image.height * scale), Image.NEAREST).save(file, "PNG")
+                    file.seek(0)
+                    msg.type, msg.file, msg.path, msg.mime = MsgType.Image, file, file.name, "image/png"
+                    # The master sends a new message if there is none to edit, so a restart of EFB does not send it
+                    # twice.
+                    msg.edit = msg.edit_media = True
+                except Exception:  # the text alone, so that it and the code after it still arrive
+                    self.logger.exception("The picture of a login message cannot be read")
             await async_send_messages_to_master(msg)
             self._login_shown[prompt["id"]] = prompt["picture"]
 

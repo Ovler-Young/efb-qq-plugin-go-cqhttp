@@ -177,6 +177,16 @@ class LoginCodeTest(LoginTestCase):
             self.client.send_message(typed)
         self.assertFalse(self.answer.exists())
 
+    def test_a_picture_that_cannot_be_read_does_not_keep_the_code_back(self):
+        self.start(qrcode_path=str(self.qrcode))
+        captcha = {"id": 8, "text": "Captcha", "picture": base64.b64encode(b"broken").decode(), "answer": True}
+
+        with self.assertLogs(PLUGIN, "ERROR"):
+            sent, _ = self.run_loop(lambda: self.save_code(0, captcha), lambda: None)
+
+        self.assertEqual([kind for _, kind, _, _ in sent], [MsgType.Text, MsgType.Image])
+        self.assertEqual(sent[0][-1], "Captcha")
+
     def test_a_normal_start_sends_nothing(self):
         for late in (False, True):
             with self.subTest(late=late):
