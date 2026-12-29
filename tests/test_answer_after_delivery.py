@@ -171,7 +171,7 @@ class AnswerAfterDeliveryTest(unittest.IsolatedAsyncioTestCase):
         for elements, delivered in (
             ([text(f"look: {NOTICE}")], [f"look: {NOTICE}"]),
             ([text(NOTICE), picture], [NOTICE, "[Image Source missing]"]),
-            ([quote(NOTICE), text("what?")], [f"「bob（bob）：{NOTICE}」\n- - - - - - - - - - - - - - -\nwhat?"]),
+            ([quote(NOTICE), text("what?")], ["what?"]),
         ):
             with self.subTest(elements=elements):
                 self.delivered.clear()

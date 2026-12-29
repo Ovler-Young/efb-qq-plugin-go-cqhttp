@@ -14,6 +14,7 @@ from efb_qq_plugin_go_cqhttp.Utils import CUSTOM_EMOJI_VENDOR_KEY
 
 PART_KEY = "blueset.telegram.message_part"
 REPLY_KEY = "blueset.telegram.reply_to"
+QUOTE_KEY = "blueset.telegram.quote"
 SENT_KEY = "blueset.telegram.sent_time"
 SENT_AT = 1765877871
 SELF = 10
@@ -106,7 +107,7 @@ class MessagePartsTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(
             [(part.uid, part.type, part.text) for part in parts],
             [
-                ("1_7", MsgType.Text, f"「alice（alice）：hi」\n{LINE}\n@me one"),
+                ("1_7", MsgType.Text, "@me one"),
                 ("1_7_1", MsgType.Image, ""),
                 ("1_7_2", MsgType.Text, FAILED),
                 ("1_7_3", MsgType.Text, "two🙂@me "),
@@ -123,17 +124,26 @@ class MessagePartsTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((parts[3].text[start:end], emoji), ("🙂", "5"))
         self.assertNotIn(CUSTOM_EMOJI_VENDOR_KEY, parts[0].vendor_specific)
 
-    async def test_every_part_of_a_reply_names_the_answered_message(self):
+    async def test_every_part_of_a_reply_names_the_answered_message_and_the_first_has_the_quote(self):
         # Without "qq" and "text", the client is asked for the answered message.
         for data in ({"id": "-5"}, {"id": "-5", "qq": "3", "text": "hi"}):
             with self.subTest(data=data):
                 parts = await self.deliver(
                     [{"type": "reply", "data": data}, text("yes"), PICTURE], sender={"user_id": 3}, raw_message="hi"
                 )
-                self.assertEqual(shown(parts), [f"「alice（alice）：hi」\n{LINE}\nyes", MsgType.Image])
+                self.assertEqual(shown(parts), ["yes", MsgType.Image])
+                self.assertEqual(
+                    [part.vendor_specific.get(QUOTE_KEY) for part in parts], [f"「alice（alice）：hi」\n{LINE}\n", None]
+                )
                 self.assertEqual(
                     [(part.vendor_specific[REPLY_KEY], part.target) for part in parts], [("1_-5", None)] * 2
                 )
+
+    async def test_a_reply_that_says_nothing_shows_the_quote(self):
+        (part,) = await self.deliver([{"type": "reply", "data": {"id": "1", "qq": "3", "text": "hi"}}])
+
+        self.assertEqual(part.text, f"「alice（alice）：hi」\n{LINE}\n")
+        self.assertNotIn(QUOTE_KEY, part.vendor_specific)
 
     async def test_a_mention_of_everyone_in_a_reply_mentions_the_user(self):
         quote = {"type": "reply", "data": {"id": "1", "qq": "3", "text": "hi"}}

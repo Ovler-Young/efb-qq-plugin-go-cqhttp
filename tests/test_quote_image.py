@@ -47,7 +47,8 @@ class QuotedImageTest(unittest.IsolatedAsyncioTestCase):
             await self.handlers["message"](context)
             await asyncio.gather(*(t for t in asyncio.all_tasks() if t is not asyncio.current_task()))
         (text,) = [m for m in self.sent if m.type == MsgType.Text]
-        return text.text
+        self.assertEqual(text.text, "seen")
+        return text.vendor_specific["blueset.telegram.quote"]
 
     def assert_quote_has_placeholder(self, text):
         self.assertIn("「alice（alice）：look [Image] here」", text)
@@ -65,8 +66,7 @@ class QuotedImageTest(unittest.IsolatedAsyncioTestCase):
         }
         text = await self.deliver({"id": "99"}, original)
         head = "「alice（alice）：[Image]」\n- - - - - - - - - - - - - - -\n"
-        self.assertEqual(text, head + "seen")
-        self.assertEqual(self.sent[0].vendor_specific["blueset.telegram.quoted_head"], len(head))
+        self.assertEqual(text, head)
 
     async def test_quote_fetched_by_message_id(self):
         original = {"sender": {"user_id": 20002}, "raw_message": f"look {IMAGE_CODE} here"}

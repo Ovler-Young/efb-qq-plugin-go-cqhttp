@@ -375,12 +375,12 @@ SENT_TIME_VENDOR_KEY = "blueset.telegram.sent_time"
 MESSAGE_PART_VENDOR_KEY = "blueset.telegram.message_part"
 
 # On each message made from a QQ message that answers another one: the uid of the answered message, for the log of the
-# Telegram master. The text quotes that message already; with a `target`, Telegram would show the reply a second time.
+# Telegram master. The reply is quoted by hand; with a `target`, Telegram would show it a second time.
 REPLY_TO_VENDOR_KEY = "blueset.telegram.reply_to"
 
-# On the message whose text starts with that quote: how many characters the quote takes. The master replies in
-# Telegram and leaves the quote out where it shows the answered message.
-QUOTED_HEAD_VENDOR_KEY = "blueset.telegram.quoted_head"
+# On the first message of a reply: the quote of the answered message, which is not in its text. The master replies
+# in Telegram, and puts the quote in front of the text where the reply alone would not show what it answers.
+QUOTE_VENDOR_KEY = "blueset.telegram.quote"
 
 # What a quoted message shows in the place of each segment that is not text, face or mention.
 _QUOTED_SEGMENTS = {

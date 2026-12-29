@@ -63,7 +63,7 @@ from .Exceptions import (
 from .MsgDecorator import QQMsgProcessor
 from .Utils import (
     MESSAGE_PART_VENDOR_KEY,
-    QUOTED_HEAD_VENDOR_KEY,
+    QUOTE_VENDOR_KEY,
     QQ_STICKER_VENDOR_KEY,
     REPLY_TO_VENDOR_KEY,
     SENT_TIME_VENDOR_KEY,
@@ -241,11 +241,11 @@ class GoCQHttp(BaseClient):
                 kind, data = segment["type"], segment["data"]
                 if kind == "text":
                     pieces.append(data["text"])
-                elif kind == "at" and str(data["qq"]) != "all":
+                elif kind == "at" and str(data["qq"]) != "all" and "group_id" in context:
                     member = (await self.get_user_info(data["qq"], group_id=context["group_id"]))["in_group_info"]
                     pieces.append(f"@{member['card'] or member['nickname']} ")
                 elif kind == "at":
-                    pieces.append("@all ")
+                    pieces.append(f"@{data['qq']} ")
                 elif kind != "reply":
                     pieces.append(quoted_segment(kind, data))
             return "".join(pieces)
@@ -419,9 +419,14 @@ class GoCQHttp(BaseClient):
             """
 
             wrapped = [await message_element_wrapper(context, element, chat) for element in msg_elements]
-            # The client puts a message's own reply first, so its quote starts the text.
-            is_reply = bool(msg_elements) and msg_elements[0]["type"] == "reply"
-            context["quoted_head"] = len(wrapped[0][0]) if is_reply else 0
+            context["quote"] = ""
+            # The client puts a message's own reply first. Its quote is handed over apart from what the reply says,
+            # unless it says nothing.
+            if msg_elements and msg_elements[0]["type"] == "reply":
+                own = join_elements(wrapped[1:])
+                if own[0].strip() or own[1]:
+                    context["quote"] = wrapped[0][0]
+                    return own
             return join_elements(wrapped)
 
         def join_elements(
@@ -585,10 +590,10 @@ class GoCQHttp(BaseClient):
                             "number": i + 1,
                             "total": len(parts),
                         }
+                    if i == 0 and context["quote"]:
+                        efb_msg.vendor_specific[QUOTE_VENDOR_KEY] = context["quote"]
                     if answered:
                         efb_msg.vendor_specific[REPLY_TO_VENDOR_KEY] = f"{chat.uid.split('_')[-1]}_{answered}"
-                        if i == 0 and context["quoted_head"]:
-                            efb_msg.vendor_specific[QUOTED_HEAD_VENDOR_KEY] = context["quoted_head"]
                     # if qq_uid != '80000000':
 
                     efb_msg.deliver_to = coordinator.master
