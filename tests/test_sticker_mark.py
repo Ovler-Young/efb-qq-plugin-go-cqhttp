@@ -1,5 +1,6 @@
 import base64
 import io
+import tempfile
 import unittest
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
@@ -77,6 +78,20 @@ class SentStickerMarkTest(unittest.TestCase):
         ):
             with self.subTest(type=msg_type, vendor_specific=vendor_specific):
                 self.assertEqual(self.send(msg_type, b"GIF", vendor_specific), code)
+
+
+class ClosedFileTest(unittest.TestCase):
+    def test_a_closed_file_is_opened_again_as_bytes(self):
+        processor = QQMsgProcessor(GoCQHttp.__new__(GoCQHttp))
+        content = b"\x89PNG\r\n\x1a\n\xff"  # not UTF-8, like any picture or sound
+        with tempfile.NamedTemporaryFile() as kept:
+            kept.write(content)
+            kept.flush()
+            for wrapper in (processor.coolq_code_image_wrapper, processor.coolq_voice_image_wrapper):
+                with self.subTest(wrapper.__name__):
+                    file = open(kept.name, "rb")
+                    file.close()
+                    self.assertIn(base64.b64encode(content).decode(), wrapper(file, kept.name))
 
 
 if __name__ == "__main__":

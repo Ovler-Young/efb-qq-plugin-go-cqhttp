@@ -442,7 +442,7 @@ class QQMsgProcessor:
 
     def coolq_code_image_wrapper(self, file, file_path, sticker: bool = False) -> str:
         if file.closed:
-            file = open(file.name)
+            file = open(file.name, "rb")
         encoded_string = base64.b64encode(file.read())
         # Since base64 doesn't contain characters which isn't allowed in CQ Code,
         # there's no need to escape the special characters
@@ -451,7 +451,7 @@ class QQMsgProcessor:
 
     def coolq_voice_image_wrapper(self, file, file_path) -> str:
         if file.closed:
-            file = open(file.name)
+            file = open(file.name, "rb")
         encoded_string = base64.b64encode(file.read())
         # Since base64 doesn't contain characters which isn't allowed in CQ Code,
         # there's no need to escape the special characters
