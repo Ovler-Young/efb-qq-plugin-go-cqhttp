@@ -24,6 +24,7 @@ from typing import (
     Tuple,
     Union,
     cast,
+    override,
 )
 
 import aiocqhttp
@@ -1126,6 +1127,7 @@ class GoCQHttp(BaseClient):
         asyncio.run(self.check_status_periodically(run_once=True))
         return "Done"
 
+    @override
     async def get_stranger_info(self, user_id: Union[int, str], no_cache: bool = False) -> Dict[str, Any]:
         user_id = int(user_id)
         return await self.get_user_info(user_id, no_cache=no_cache)
@@ -1325,6 +1327,7 @@ class GoCQHttp(BaseClient):
         else:
             return None
 
+    @override
     async def get_group_member_list(self, group_id: int, no_cache: bool = False) -> List[Dict[str, Any]]:
         """
         First call the `/get_group_member_list` API to get the member
@@ -1426,6 +1429,7 @@ class GoCQHttp(BaseClient):
             user["remark"] = user["nickname"]
         return user
 
+    @override
     async def get_group_info(self, group_id: int, no_cache: bool = False):
         if no_cache or not self._group_list_loaded:
             await self.update_group_list()
@@ -1980,6 +1984,7 @@ class GoCQHttp(BaseClient):
             self.logger.warning("No new link to the file of notice %s, trying the one in it: %r", context["uid"], e)
         await self.async_download_file(context, download_url)
 
+    @override
     def get_chat_picture(self, chat: "Chat") -> BinaryIO:
         """
         Get the picture of a private or group chat. The format of the `chat`
@@ -1997,10 +2002,12 @@ class GoCQHttp(BaseClient):
         else:
             return download_group_avatar("")
 
+    @override
     def get_chat_member_picture(self, chat_member: "ChatMember") -> BinaryIO:
         uid = chat_member.uid
         return download_user_avatar(uid)
 
+    @override
     def get_chats(self):
         async def _get_chats():
             return await asyncio.gather(self.get_friends(), self.get_groups())
@@ -2008,6 +2015,7 @@ class GoCQHttp(BaseClient):
         friend_chats, group_chats = asyncio.run(_get_chats())
         return friend_chats + group_chats
 
+    @override
     def get_chat(self, chat_uid: ChatID) -> "Chat":
         # todo what is member_uid used for?
         chat_type = chat_uid.split("_")
@@ -2040,6 +2048,7 @@ class GoCQHttp(BaseClient):
                 return
             await asyncio.sleep(interval)
 
+    @override
     def poll(self) -> None:
         asyncio.run(self.check_self_update(run_once=True))
         self.run_instance(
@@ -2048,6 +2057,7 @@ class GoCQHttp(BaseClient):
             debug=False,
         )
 
+    @override
     def stop_polling(self) -> None:
         """
         Gracefully stop the slave, set the flag of `shutdown_event` to
