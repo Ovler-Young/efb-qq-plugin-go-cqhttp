@@ -1266,18 +1266,16 @@ class GoCQHttp(BaseClient):
                 text += m.coolq_code_image_wrapper(msg.file, msg.path, sticker)
             else:
                 with cast(BinaryIO, tempfile.NamedTemporaryFile(suffix=".gif")) as f:
+                    assert msg.file is not None  # the master sends a sticker with its file
                     img = Image.open(msg.file)
                     try:
                         alpha = img.split()[3]
-                        # pyrefly: ignore[implicit-any-lambda]  # Pillow 9 has no types, so none for its argument
                         mask = Image.eval(alpha, lambda a: 255 if a <= 128 else 0)
                     except IndexError:
-                        # pyrefly: ignore[implicit-any-lambda]  # Pillow 9 has no types, so none for its argument
                         mask = Image.eval(img.split()[0], lambda a: 0)
-                    img = img.convert("RGB").convert("P", palette=Image.ADAPTIVE, colors=255)
+                    img = img.convert("RGB").convert("P", palette=Image.Palette.ADAPTIVE, colors=255)
                     img.paste(255, mask)
                     img.save(f, transparency=255)
-                    assert msg.file is not None  # read just above
                     msg.file.close()
                     f.seek(0)
                     text += m.coolq_code_image_wrapper(f, f.name, sticker=True)
@@ -1572,7 +1570,7 @@ class GoCQHttp(BaseClient):
                     # The client gives a code with one pixel per module, which is too small to scan.
                     scale = max(1, 500 // image.width)
                     file = cast(BinaryIO, tempfile.NamedTemporaryFile(suffix=".png"))  # noqa: SIM115 - closed once sent
-                    image.resize((image.width * scale, image.height * scale), Image.NEAREST).save(file, "PNG")
+                    image.resize((image.width * scale, image.height * scale), Image.Resampling.NEAREST).save(file, "PNG")
                     file.seek(0)
                     msg.type, msg.file, msg.mime = MsgType.Image, file, "image/png"
                     msg.path = file.name  # pyrefly: ignore[bad-assignment]  # EFB says Path, and takes a str
