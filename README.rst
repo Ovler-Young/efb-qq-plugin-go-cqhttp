@@ -82,7 +82,7 @@ efb-qq-plugin-go-cqhttp 是 efb-qq-slave 的插件，需要配合 efb-qq-slave �
 开发
 ----
 
-开发环境由 `uv <https://docs.astral.sh/uv/>`__ 管理，使用 Python 3.10：
+开发环境由 `uv <https://docs.astral.sh/uv/>`__ 管理，使用 Python 3.12：
 
 .. code:: bash
 
